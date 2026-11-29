@@ -58,3 +58,4 @@ assets/app-icon-special*.png
 # Written by the build from the ST_PACK_KEY secret (scripts/pack_assets.py)
 core/_pack_key.py
 assets/app.pack
+node_modules
