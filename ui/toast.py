@@ -22,6 +22,7 @@ INFO, WARNING, CRITICAL = 'info', 'warning', 'critical'
 _ACCENT = {INFO: '#3d8bfd', WARNING: '#f0a020', CRITICAL: '#e5484d'}
 
 _WIDTH = 360
+_ICON = 40          # px; the rounded macOS app icons carry Apple's margin, so ~33 px show
 _MARGIN = 14
 _GAP = 10
 _MAX_OPEN = 4
@@ -61,11 +62,12 @@ class Toast(QWidget):
         root.setContentsMargins(18, 12, 16, 12)
         root.setSpacing(12)
         if icon is not None and not icon.isNull():
-            pic = QLabel()
-            pic.setPixmap(icon.pixmap(QSize(34, 34)))
-            pic.setFixedSize(34, 34)
+            pic = QLabel()                          # the app icon, as the Dock / taskbar shows it
+            pic.setPixmap(icon.pixmap(QSize(_ICON, _ICON)))
+            pic.setFixedSize(_ICON, _ICON)
             pic.setStyleSheet('background: transparent;')
-            root.addWidget(pic, 0, Qt.AlignTop)
+            root.addWidget(pic, 0, Qt.AlignVCenter)
+            self.icon_label = pic
         col = QVBoxLayout()
         col.setSpacing(3)
         self.title_label = QLabel(title)

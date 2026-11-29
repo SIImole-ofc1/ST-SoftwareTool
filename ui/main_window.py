@@ -283,7 +283,15 @@ class MainWindow(QMainWindow):
         level = {QSystemTrayIcon.Warning: toast.WARNING,
                  QSystemTrayIcon.Critical: toast.CRITICAL}.get(icon, toast.INFO)
         toast.show(title, msg, level, ms, on_click=lambda: self._open_tab(open_tab),
-                   icon=self._app_icon)
+                   icon=self._notification_icon())
+
+    def _notification_icon(self) -> QIcon:
+        """The icon on ST's popups: the app's icon as the Dock / taskbar shows it. On macOS
+        that's the one chosen in Settings › App Icon (Automatic, Light, Dark, Special,
+        Special 2 — app_icon.apply() sets it as the application icon), on Windows the ST
+        logo. Falls back to the ST logo."""
+        icon = QApplication.windowIcon()
+        return self._app_icon if icon.isNull() else icon
 
     def _open_tab(self, tab: str = None):
         """A click on a popup: bring ST to the front, on the tab it is about
