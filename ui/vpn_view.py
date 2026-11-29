@@ -394,9 +394,16 @@ class VpnView(QWidget):
             self._style_connect(False)
             self._status_lbl.setText('● DISCONNECTED')
             self._status_lbl.setStyleSheet('color: #ff4444;')
+            first_line = (err or 'Tor could not connect.').strip().splitlines()[0][:160]
+            self._notify_vpn('ST-VPN  —  Connection Failed',
+                             f'{first_line}\nYour real IP address is still in use.',
+                             QSystemTrayIcon.Critical, 8000)
             QMessageBox.critical(self, 'ST-VPN — Connection Failed', err)
             return
 
+        self._notify_vpn('ST-VPN  —  Connected',
+                         'Your traffic now goes through Tor and your real IP address is hidden.',
+                         QSystemTrayIcon.Information, 5000)
         self._was_connected = True
         self._status_lbl.setText('● CONNECTED  —  Your traffic is anonymized')
         self._status_lbl.setStyleSheet('color: #00cc33; font-weight: bold;')
@@ -451,15 +458,19 @@ class VpnView(QWidget):
         # Refresh real IP (now shows actual IP again)
         QTimer.singleShot(1500, self._fetch_ip)
 
-    def _warn_disconnected(self):
+    def _notify_vpn(self, title: str, msg: str, icon, ms: int) -> None:
+        """Popup for VPN events (Settings › Notifications › VPN)."""
         mw = self.window()
-        if hasattr(mw, '_notify'):
-            mw._notify(
-                'ST-VPN  —  Disconnected!',
-                'Your VPN protection is OFF.\n'
-                'Your real IP address is now visible to the internet.',
-                QSystemTrayIcon.Warning, 7000,
-            )
+        if hasattr(mw, 'notify_event'):
+            mw.notify_event('vpn', title, msg, icon, ms)
+
+    def _warn_disconnected(self):
+        self._notify_vpn(
+            'ST-VPN  —  Disconnected!',
+            'Your VPN protection is OFF.\n'
+            'Your real IP address is now visible to the internet.',
+            QSystemTrayIcon.Warning, 7000,
+        )
         QMessageBox.warning(
             self, 'ST-VPN Disconnected',
             'ST-VPN has been turned OFF.\n\n'
@@ -650,13 +661,11 @@ class VpnView(QWidget):
                 'Click  Reconnect  to restore VPN protection, or uncheck '
                 'Kill Switch to allow normal traffic.'
             )
-            mw = self.window()
-            if hasattr(mw, '_notify'):
-                mw._notify(
-                    'ST-VPN — Kill Switch Active!',
-                    'VPN dropped. ALL traffic is now BLOCKED.',
-                    QSystemTrayIcon.Critical, 10000,
-                )
+            self._notify_vpn(
+                'ST-VPN — Kill Switch Active!',
+                'VPN dropped. ALL traffic is now BLOCKED.',
+                QSystemTrayIcon.Critical, 10000,
+            )
             QMessageBox.warning(self, 'ST-VPN — Kill Switch Active', msg)
         elif ks_on:
             # Kill switch was checked but firewall rule failed (likely no admin rights)
@@ -668,24 +677,20 @@ class VpnView(QWidget):
                 'required to add Windows Firewall rules.\n\n'
                 'Your real IP may be exposed. Click Reconnect to restore protection.'
             )
-            mw = self.window()
-            if hasattr(mw, '_notify'):
-                mw._notify(
-                    'ST-VPN — Connection Lost',
-                    'VPN dropped. Kill switch failed — run as administrator.',
-                    QSystemTrayIcon.Critical, 10000,
-                )
+            self._notify_vpn(
+                'ST-VPN — Connection Lost',
+                'VPN dropped. Kill switch failed — run as administrator.',
+                QSystemTrayIcon.Critical, 10000,
+            )
             QMessageBox.warning(self, 'ST-VPN — Connection Lost', msg)
         else:
             self._status_lbl.setText('● CONNECTION LOST')
             self._status_lbl.setStyleSheet('color: #ff4444;')
-            mw = self.window()
-            if hasattr(mw, '_notify'):
-                mw._notify(
-                    'ST-VPN — Connection Lost',
-                    'VPN dropped unexpectedly. Click Reconnect.',
-                    QSystemTrayIcon.Warning, 7000,
-                )
+            self._notify_vpn(
+                'ST-VPN — Connection Lost',
+                'VPN dropped unexpectedly. Click Reconnect.',
+                QSystemTrayIcon.Warning, 7000,
+            )
 
         QTimer.singleShot(1500, self._fetch_ip)
 

@@ -73,6 +73,10 @@ class MainWindow(QMainWindow):
         if self.manager.settings.get('hourly_scan', True):
             self._scanner.start()
 
+        # Temperature warning: CPU / GPU temperatures arrive every ~15 s with the GPU details
+        self._temp_warned_at = None
+        self.gui._gpu_worker.details_ready.connect(self._check_temperature)
+
         # VPN auto-connect (delayed so the window has time to finish painting)
         if manager.settings.get('auto_vpn_startup', False):
             QTimer.singleShot(2500, self._auto_vpn_connect)
@@ -251,10 +255,68 @@ class MainWindow(QMainWindow):
         self._tray_open()
 
 
+    # Settings › Notifications: which kinds of popup are on (all on by default)
+    NOTIFY_KEYS = {'scan': 'notify_scan', 'vpn': 'notify_vpn', 'temp': 'notify_temp'}
+    TEMP_LIMIT_DEFAULT = 90      # °C
+    TEMP_REMIND_S = 10 * 60      # still too hot: remind every 10 minutes
+    TEMP_REARM_C = 5             # warn again once it has cooled this far below the limit
+
+    def notify_event(self, kind: str, title: str, msg: str,
+                     icon=QSystemTrayIcon.Information, ms: int = 5000) -> bool:
+        """A popup the user can turn off in Settings › Notifications. kind: scan / vpn / temp."""
+        key = self.NOTIFY_KEYS.get(kind)
+        if key and not self.manager.settings.get(key, True):
+            return False
+        self._notify(title, msg, icon, ms)
+        return True
+
     def _notify(self, title: str, msg: str,
                 icon=QSystemTrayIcon.Information, ms: int = 5000):
-        if self._tray.isSystemTrayAvailable():
+        # The system notification needs the tray / menu-bar icon to be showing (Qt only
+        # sends it then); without it the popup is ST's own card in the screen corner.
+        if self._tray.isSystemTrayAvailable() and self._tray.isVisible():
             self._tray.showMessage(title, msg, icon, ms)
+            return
+        from ui import toast
+        level = {QSystemTrayIcon.Warning: toast.WARNING,
+                 QSystemTrayIcon.Critical: toast.CRITICAL}.get(icon, toast.INFO)
+        toast.show(title, msg, level, ms, on_click=self._tray_open)
+
+    # ── temperature warning ───────────────────────────────────────────────────
+
+    def _check_temperature(self, details: dict):
+        """Every ~15 s (GPU worker): warn when the CPU or GPU is above the user's limit."""
+        s = self.manager.settings
+        try:
+            limit = float(s.get('temp_limit_c', self.TEMP_LIMIT_DEFAULT))
+        except (TypeError, ValueError):
+            limit = float(self.TEMP_LIMIT_DEFAULT)
+        readings = {'CPU': details.get('cpu_temp'), 'GPU': details.get('temp_c')}
+        readings = {k: float(v) for k, v in readings.items() if v}
+        if not readings:
+            return
+        hot = {k: v for k, v in readings.items() if v >= limit}
+        now = time.monotonic()
+        if not hot:
+            if max(readings.values()) <= limit - self.TEMP_REARM_C:
+                self._temp_warned_at = None          # cooled down: the next rise warns again
+            return
+        last = getattr(self, '_temp_warned_at', None)
+        if last is not None and now - last < self.TEMP_REMIND_S:
+            return
+        parts = '  ·  '.join(f'{k} {v:.0f} °C' for k, v in hot.items())
+        if self.notify_event(
+                'temp', 'ST-SoftwareTool  —  High Temperature',
+                f'{parts}\nAbove your limit of {limit:.0f} °C. Close heavy apps or let your '
+                f'computer cool down.',
+                QSystemTrayIcon.Warning, 8000):
+            self._temp_warned_at = now
+
+    def test_notification(self):
+        """Settings › Notifications › Show a test popup."""
+        self._notify('ST-SoftwareTool  —  Test',
+                     'Notifications are working. This is how ST-SoftwareTool alerts look.',
+                     QSystemTrayIcon.Information, 5000)
 
     # ── privacy monitor callbacks ─────────────────────────────────────────────
 
@@ -296,22 +358,22 @@ class MainWindow(QMainWindow):
             pass
 
     def _on_auto_scan_started(self):
-        self._notify(
-            "ST-AntiVirus",
+        self.notify_event(
+            'scan', "ST-AntiVirus",
             "Automatic hourly scan started…",
             QSystemTrayIcon.Information, 3000,
         )
 
     def _on_auto_scan_done(self, total: int, blocked: int):
         if total == 0:
-            self._notify(
-                "ST-AntiVirus  —  All Clear",
+            self.notify_event(
+                'scan', "ST-AntiVirus  —  All Clear",
                 "Hourly scan finished.  No threats found.  Your system is clean.",
                 QSystemTrayIcon.Information, 6000,
             )
         elif blocked > 0:
-            self._notify(
-                "ST-AntiVirus  —  Threats Blocked!",
+            self.notify_event(
+                'scan', "ST-AntiVirus  —  Threats Blocked!",
                 f"Scan complete: {total} threat(s) found.\n"
                 f"{blocked} critical threat(s) were automatically blocked.",
                 QSystemTrayIcon.Critical, 8000,
@@ -325,8 +387,8 @@ class MainWindow(QMainWindow):
                 f"Open the AntiVirus tab to review all findings.",
             )
         else:
-            self._notify(
-                "ST-AntiVirus  —  Threats Detected",
+            self.notify_event(
+                'scan', "ST-AntiVirus  —  Threats Detected",
                 f"Scan complete: {total} threat(s) found.\n"
                 f"Open ST-AntiVirus to review and block them.",
                 QSystemTrayIcon.Warning, 8000,

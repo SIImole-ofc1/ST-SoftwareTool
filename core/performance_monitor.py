@@ -269,7 +269,11 @@ class PerformanceMonitor:
         result = {"name": "Unknown GPU", "vram_total_gb": 0.0,
                   "vram_used_gb": 0.0, "temp_c": 0}
         if IS_MAC:
+            from core import mac_temps
             result["name"] = self._gpu_name_mac()
+            gpu_temp = mac_temps.read().get("gpu")
+            if gpu_temp:
+                result["temp_c"] = int(round(gpu_temp))
             return result
         if not IS_WINDOWS:
             return result
@@ -320,7 +324,11 @@ class PerformanceMonitor:
     # ── CPU Temperature ───────────────────────────────────────────────────────
 
     def cpu_temp(self) -> Optional[float]:
-        """CPU temperature in °C via WMI ACPI thermal zones (best-effort)."""
+        """CPU temperature in °C (best-effort): Windows reads the WMI ACPI thermal zone,
+        macOS the Apple Silicon die sensors (core/mac_temps.py)."""
+        if IS_MAC:
+            from core import mac_temps
+            return mac_temps.read().get("cpu")
         if not IS_WINDOWS:
             return None
         try:

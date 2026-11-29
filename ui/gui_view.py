@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QFileDialog, QMessageBox,
     QTreeWidget, QTreeWidgetItem, QApplication,
     QScrollArea, QTableView, QAbstractItemView, QHeaderView,
-    QGridLayout, QSlider,
+    QGridLayout, QSlider, QSpinBox,
 )
 from PySide6.QtCore import Qt, Signal, QTimer, QThread
 from PySide6.QtGui import QFont, QColor, QBrush, QIcon
@@ -1303,7 +1303,7 @@ class GUIView(QWidget):
         )
 
         self.chk_hourly_scan = QCheckBox(
-            "Run automatic virus scan every hour and notify when complete"
+            "Run automatic virus scan every hour"
         )
         self.chk_hourly_scan.setChecked(
             self.manager.settings.get('hourly_scan', True)
@@ -1322,6 +1322,9 @@ class GUIView(QWidget):
             pl.addWidget(chk)
 
         layout.addWidget(prot_box)
+
+        # ── Notifications ─────────────────────────────────────────────────────
+        layout.addWidget(self._notifications_box())
 
         # ── Manage Categories ─────────────────────────────────────────────────
         cat_box = QGroupBox("Manage Categories")
@@ -1647,6 +1650,86 @@ class GUIView(QWidget):
         hint.setStyleSheet("font-size: 10px;")
         v.addWidget(hint)
         return box
+
+    def _notifications_box(self) -> QGroupBox:
+        """Which popups ST shows, and the temperature limit. Saved as soon as it changes
+        (main_window.notify_event reads these keys each time)."""
+        s = self.manager.settings
+        box = QGroupBox("Notifications")
+        v = QVBoxLayout(box)
+        v.setSpacing(6)
+
+        def check(text: str, key: str) -> QCheckBox:
+            c = QCheckBox(text)
+            c.setChecked(bool(s.get(key, True)))
+
+            def toggled(on, k=key):
+                s[k] = bool(on)
+                self._save_settings_quietly()
+            c.toggled.connect(toggled)
+            v.addWidget(c)
+            return c
+
+        self.chk_notify_scan = check("AntiVirus scan finished", 'notify_scan')
+        self.chk_notify_vpn = check("VPN connected, failed to connect or dropped", 'notify_vpn')
+
+        temp_row = QHBoxLayout()
+        temp_row.setSpacing(6)
+        self.chk_notify_temp = QCheckBox("Warn when the CPU or GPU gets hotter than")
+        self.chk_notify_temp.setChecked(bool(s.get('notify_temp', True)))
+        self.spin_temp_limit = QSpinBox()
+        self.spin_temp_limit.setRange(50, 110)
+        self.spin_temp_limit.setSingleStep(1)
+        self.spin_temp_limit.setSuffix(" °C")
+        try:
+            limit = int(s.get('temp_limit_c', 90))
+        except (TypeError, ValueError):
+            limit = 90
+        self.spin_temp_limit.setValue(limit)
+        self.spin_temp_limit.setEnabled(self.chk_notify_temp.isChecked())
+        self.spin_temp_limit.setToolTip(
+            "Most processors slow themselves down at around 95–105 °C. "
+            "90 °C gives a warning before that.")
+
+        def temp_toggled(on):
+            s['notify_temp'] = bool(on)
+            self.spin_temp_limit.setEnabled(bool(on))
+            self._save_settings_quietly()
+
+        def limit_changed(value):
+            s['temp_limit_c'] = int(value)
+            self._save_settings_quietly()
+
+        self.chk_notify_temp.toggled.connect(temp_toggled)
+        self.spin_temp_limit.valueChanged.connect(limit_changed)
+        temp_row.addWidget(self.chk_notify_temp)
+        temp_row.addWidget(self.spin_temp_limit)
+        temp_row.addStretch()
+        v.addLayout(temp_row)
+
+        hint = QLabel(
+            "Shown in Notification Center while the ST icon is in the menu bar, otherwise "
+            "as a small popup in the top-right corner. The temperature is checked every "
+            "15 seconds (Apple Silicon Macs)." if IS_MAC else
+            "Shown as Windows notifications from the ST icon in the system tray. The "
+            "temperature is checked every 15 seconds; the CPU reading depends on your PC "
+            "reporting it, the GPU reading needs an NVIDIA graphics card.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("font-size: 10px; color: #888888;")
+        v.addWidget(hint)
+
+        test_row = QHBoxLayout()
+        btn_test = QPushButton("Show a test notification")
+        btn_test.clicked.connect(self._test_notification)
+        test_row.addWidget(btn_test)
+        test_row.addStretch()
+        v.addLayout(test_row)
+        return box
+
+    def _test_notification(self):
+        mw = self.window()
+        if hasattr(mw, 'test_notification'):
+            mw.test_notification()
 
     def _store_widget_on(self, kind: str, on: bool):
         if kind == 'performance':
