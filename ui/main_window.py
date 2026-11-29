@@ -75,6 +75,7 @@ class MainWindow(QMainWindow):
 
         # Temperature warning: CPU / GPU temperatures arrive every ~15 s with the GPU details
         self._temp_warned_at = None
+        self._temp_warned_limit = None
         self.gui._gpu_worker.details_ready.connect(self._check_temperature)
 
         # VPN auto-connect (delayed so the window has time to finish painting)
@@ -262,25 +263,48 @@ class MainWindow(QMainWindow):
     TEMP_REARM_C = 5             # warn again once it has cooled this far below the limit
 
     def notify_event(self, kind: str, title: str, msg: str,
-                     icon=QSystemTrayIcon.Information, ms: int = 5000) -> bool:
-        """A popup the user can turn off in Settings › Notifications. kind: scan / vpn / temp."""
+                     icon=QSystemTrayIcon.Information, ms: int = 5000,
+                     open_tab: str = None) -> bool:
+        """A popup the user can turn off in Settings › Notifications. kind: scan / vpn / temp.
+        open_tab: what a click on it opens (see _open_tab)."""
         key = self.NOTIFY_KEYS.get(kind)
         if key and not self.manager.settings.get(key, True):
             return False
-        self._notify(title, msg, icon, ms)
+        self._notify(title, msg, icon, ms, open_tab)
         return True
 
     def _notify(self, title: str, msg: str,
-                icon=QSystemTrayIcon.Information, ms: int = 5000):
-        # The system notification needs the tray / menu-bar icon to be showing (Qt only
-        # sends it then); without it the popup is ST's own card in the screen corner.
-        if self._tray.isSystemTrayAvailable() and self._tray.isVisible():
-            self._tray.showMessage(title, msg, icon, ms)
-            return
+                icon=QSystemTrayIcon.Information, ms: int = 5000, open_tab: str = None):
+        """Every ST notification is ST's own popup card (ui/toast.py), on macOS and Windows.
+        Not the system notification through the tray icon: macOS drops those silently
+        (QSystemTrayIcon.showMessage uses the old NSUserNotification API), so on a Mac no
+        alert ever appeared."""
         from ui import toast
         level = {QSystemTrayIcon.Warning: toast.WARNING,
                  QSystemTrayIcon.Critical: toast.CRITICAL}.get(icon, toast.INFO)
-        toast.show(title, msg, level, ms, on_click=self._tray_open)
+        toast.show(title, msg, level, ms, on_click=lambda: self._open_tab(open_tab),
+                   icon=self._app_icon)
+
+    def _open_tab(self, tab: str = None):
+        """A click on a popup: bring ST to the front, on the tab it is about
+        ('antivirus', 'vpn', 'performance'), or as it was (None)."""
+        self._tray_open()
+        if not tab:
+            return
+        gui = self.gui
+        view = {'antivirus': getattr(gui, '_antivirus_view', None),
+                'vpn': getattr(gui, '_vpn_view', None)}.get(tab)
+        if tab == 'performance':
+            inner = getattr(gui, '_device_inner', None)
+            view = inner.parentWidget() if inner is not None else None
+            while view is not None and gui.tabs.indexOf(view) < 0:
+                view = view.parentWidget()
+            if inner is not None:
+                inner.setCurrentIndex(1)              # Device Manager › Performance
+        if view is None or gui.tabs.indexOf(view) < 0:
+            return
+        self._go_gui()
+        gui.tabs.setCurrentWidget(view)
 
     # ── temperature warning ───────────────────────────────────────────────────
 
@@ -291,17 +315,25 @@ class MainWindow(QMainWindow):
             limit = float(s.get('temp_limit_c', self.TEMP_LIMIT_DEFAULT))
         except (TypeError, ValueError):
             limit = float(self.TEMP_LIMIT_DEFAULT)
-        readings = {'CPU': details.get('cpu_temp'), 'GPU': details.get('temp_c')}
-        readings = {k: float(v) for k, v in readings.items() if v}
+        readings = {}
+        for name, value in (('CPU', details.get('cpu_temp')), ('GPU', details.get('temp_c'))):
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+            if 0 < value < 150:                       # 0 / None = no reading
+                readings[name] = value
         if not readings:
             return
+        if self._temp_warned_at is not None and limit != self._temp_warned_limit:
+            self._temp_warned_at = None               # a new limit in Settings counts at once
         hot = {k: v for k, v in readings.items() if v >= limit}
         now = time.monotonic()
         if not hot:
             if max(readings.values()) <= limit - self.TEMP_REARM_C:
-                self._temp_warned_at = None          # cooled down: the next rise warns again
+                self._temp_warned_at = None           # cooled down: the next rise warns again
             return
-        last = getattr(self, '_temp_warned_at', None)
+        last = self._temp_warned_at
         if last is not None and now - last < self.TEMP_REMIND_S:
             return
         parts = '  ·  '.join(f'{k} {v:.0f} °C' for k, v in hot.items())
@@ -309,14 +341,15 @@ class MainWindow(QMainWindow):
                 'temp', 'ST-SoftwareTool  —  High Temperature',
                 f'{parts}\nAbove your limit of {limit:.0f} °C. Close heavy apps or let your '
                 f'computer cool down.',
-                QSystemTrayIcon.Warning, 8000):
+                QSystemTrayIcon.Warning, 8000, open_tab='performance'):
             self._temp_warned_at = now
+            self._temp_warned_limit = limit
 
     def test_notification(self):
-        """Settings › Notifications › Show a test popup."""
+        """Settings › Notifications › Show a test notification."""
         self._notify('ST-SoftwareTool  —  Test',
                      'Notifications are working. This is how ST-SoftwareTool alerts look.',
-                     QSystemTrayIcon.Information, 5000)
+                     QSystemTrayIcon.Information, 6000)
 
     # ── privacy monitor callbacks ─────────────────────────────────────────────
 
@@ -359,9 +392,9 @@ class MainWindow(QMainWindow):
 
     def _on_auto_scan_started(self):
         self.notify_event(
-            'scan', "ST-AntiVirus",
-            "Automatic hourly scan started…",
-            QSystemTrayIcon.Information, 3000,
+            'scan', "ST-AntiVirus  —  Hourly Scan Started",
+            "The automatic quick scan is running. You will get a notification when it finishes.",
+            QSystemTrayIcon.Information, 5000, open_tab='antivirus',
         )
 
     def _on_auto_scan_done(self, total: int, blocked: int):
@@ -369,14 +402,14 @@ class MainWindow(QMainWindow):
             self.notify_event(
                 'scan', "ST-AntiVirus  —  All Clear",
                 "Hourly scan finished.  No threats found.  Your system is clean.",
-                QSystemTrayIcon.Information, 6000,
+                QSystemTrayIcon.Information, 6000, open_tab='antivirus',
             )
         elif blocked > 0:
             self.notify_event(
                 'scan', "ST-AntiVirus  —  Threats Blocked!",
                 f"Scan complete: {total} threat(s) found.\n"
                 f"{blocked} critical threat(s) were automatically blocked.",
-                QSystemTrayIcon.Critical, 8000,
+                QSystemTrayIcon.Critical, 8000, open_tab='antivirus',
             )
             QMessageBox.warning(
                 self,
@@ -391,7 +424,7 @@ class MainWindow(QMainWindow):
                 'scan', "ST-AntiVirus  —  Threats Detected",
                 f"Scan complete: {total} threat(s) found.\n"
                 f"Open ST-AntiVirus to review and block them.",
-                QSystemTrayIcon.Warning, 8000,
+                QSystemTrayIcon.Warning, 8000, open_tab='antivirus',
             )
             QMessageBox.warning(
                 self,
@@ -405,7 +438,7 @@ class MainWindow(QMainWindow):
         self._notify(
             "ST-AntiVirus  —  Threat Blocked",
             f"Automatically blocked: {threat.category}\n{threat.path}",
-            QSystemTrayIcon.Critical, 5000,
+            QSystemTrayIcon.Critical, 5000, open_tab='antivirus',
         )
 
     # ── settings changed (from gui) ───────────────────────────────────────────

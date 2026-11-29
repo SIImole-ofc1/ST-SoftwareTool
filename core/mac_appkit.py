@@ -137,6 +137,30 @@ def pin_to_desktop(win_id: int) -> Optional[int]:
         return None
 
 
+NOTIFICATION_LEVEL = 25   # NSStatusWindowLevel: above every app window and the Dock
+
+
+def float_as_notification(win_id: int) -> Optional[int]:
+    """Show a window (Qt winId = its NSView) the way macOS shows notification banners: above
+    every app's windows, on whichever Space is active (full-screen apps too), not in
+    Mission Control or window cycling, and still showing while ST is hidden or in the
+    background. Returns the window level now in effect."""
+    if not IS_MAC:
+        return None
+    try:
+        window = _send(ctypes.c_void_p)(ctypes.c_void_p(int(win_id)), _sel(b'window'))
+        if not window:
+            return None
+        _send(None, ctypes.c_long)(window, _sel(b'setLevel:'), NOTIFICATION_LEVEL)
+        # CanJoinAllSpaces | Stationary | IgnoresCycle | FullScreenAuxiliary
+        _send(None, ctypes.c_ulong)(window, _sel(b'setCollectionBehavior:'), 1 | 16 | 64 | 256)
+        _send(None, ctypes.c_bool)(window, _sel(b'setCanHide:'), False)
+        _send(None, ctypes.c_bool)(window, _sel(b'setHidesOnDeactivate:'), False)
+        return int(_send(ctypes.c_long)(window, _sel(b'level')))
+    except Exception:
+        return None
+
+
 # ── frosted glass (NSVisualEffectView) ───────────────────────────────────────
 
 class _NSRect(ctypes.Structure):

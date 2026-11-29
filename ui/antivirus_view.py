@@ -301,6 +301,15 @@ class AntivirusView(QWidget):
         self._worker.finished.connect(self._on_done)
         self._worker.error.connect(self._on_error)
         self._worker.start()
+        self._notify(f'ST-AntiVirus  —  {label} Scan Started',
+                     f'{label} scan is running. You will get a notification when it finishes.',
+                     QSystemTrayIcon.Information, 5000)
+
+    def _notify(self, title: str, msg: str, icon, ms: int) -> None:
+        """Popup for scans (Settings › Notifications › AntiVirus); a click opens this tab."""
+        mw = self.window()
+        if hasattr(mw, 'notify_event'):
+            mw.notify_event('scan', title, msg, icon, ms, open_tab='antivirus')
 
     def _stop_scan(self) -> None:
         self._mgr.stop()
@@ -373,9 +382,6 @@ class AntivirusView(QWidget):
 
     def _notify_done(self, n_threats: int, word: str, st) -> None:
         """Popup when a scan from this tab finishes (Settings › Notifications › AntiVirus)."""
-        mw = self.window()
-        if not hasattr(mw, 'notify_event'):
-            return
         mins, secs = divmod(int(st.elapsed), 60)
         took = f'{st.files_seen:,} files in {mins}:{secs:02d}'
         if n_threats == 0:
@@ -385,7 +391,7 @@ class AntivirusView(QWidget):
             title, icon = 'ST-AntiVirus  —  Threats Found', QSystemTrayIcon.Warning
             msg = (f'Scan {word}: {n_threats} finding(s).\n'
                    f'Open the AntiVirus tab to review them.')
-        mw.notify_event('scan', title, msg, icon, 7000)
+        self._notify(title, msg, icon, 7000)
 
     def _on_error(self, msg: str) -> None:
         self._stats_timer.stop()
@@ -393,11 +399,9 @@ class AntivirusView(QWidget):
         self._btn_full.setEnabled(True)
         self._btn_stop.setEnabled(False)
         self._status_lbl.setText(f'Error during scan: {msg}')
-        mw = self.window()
-        if hasattr(mw, 'notify_event'):
-            mw.notify_event('scan', 'ST-AntiVirus  —  Scan Failed',
-                            f'The scan stopped because of an error:\n{msg[:160]}',
-                            QSystemTrayIcon.Critical, 7000)
+        self._notify('ST-AntiVirus  —  Scan Failed',
+                     f'The scan stopped because of an error:\n{msg[:160]}',
+                     QSystemTrayIcon.Critical, 7000)
 
     # ── selection ─────────────────────────────────────────────────────────────
 

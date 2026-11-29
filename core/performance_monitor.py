@@ -324,25 +324,34 @@ class PerformanceMonitor:
     # ── CPU Temperature ───────────────────────────────────────────────────────
 
     def cpu_temp(self) -> Optional[float]:
-        """CPU temperature in °C (best-effort): Windows reads the WMI ACPI thermal zone,
-        macOS the Apple Silicon die sensors (core/mac_temps.py)."""
+        """CPU temperature in °C (best-effort). Windows: the hottest ACPI thermal zone, from
+        WMI (often needs administrator rights) or else Windows' thermal-zone performance
+        counter (readable by every user). macOS: the Apple Silicon die sensors
+        (core/mac_temps.py)."""
         if IS_MAC:
             from core import mac_temps
             return mac_temps.read().get("cpu")
         if not IS_WINDOWS:
             return None
+        script = '; '.join((
+            '$k=$null',
+            'try{$k=(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature'
+            ' -ErrorAction Stop | Measure-Object -Property CurrentTemperature -Maximum).Maximum/10}'
+            'catch{}',
+            'if(-not $k){try{$k=(Get-CimInstance -ClassName'
+            ' Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction Stop'
+            ' | Measure-Object -Property Temperature -Maximum).Maximum}catch{}}',
+            "if($k){[math]::Round($k-273.15,1)}else{''}",      # both report Kelvin
+        ))
         try:
             r = subprocess.run(
-                ['powershell', '-NoProfile', '-NonInteractive', '-Command',
-                 '$t=(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature'
-                 ' -ErrorAction SilentlyContinue | Select-Object -First 1).CurrentTemperature;'
-                 'if($t -ne $null){[math]::Round($t/10-273.15,1)}else{""}'],
-                capture_output=True, text=True, timeout=6,
+                ['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
+                capture_output=True, text=True, timeout=8,
                 creationflags=NO_WINDOW,
             )
-            val = r.stdout.strip()
-            if val:
-                return float(val)
+            val = float(r.stdout.strip().replace(',', '.'))
+            if 0 < val < 150:
+                return val
         except Exception:
             pass
         return None

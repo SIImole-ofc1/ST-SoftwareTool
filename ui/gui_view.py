@@ -710,6 +710,27 @@ class GUIView(QWidget):
     def _on_gpu_details(self, d: dict):
         self._gpu_info = d
         self._cpu_temp = d.get('cpu_temp')
+        self._show_temp_now(d, self._cpu_temp)
+
+    def _show_temp_now(self, details: dict, cpu_temp) -> None:
+        """Settings › Notifications: the temperatures the warning compares with its limit."""
+        lbl = getattr(self, 'lbl_temp_now', None)
+        if lbl is None:
+            return
+        parts = []
+        for name, value in (('CPU', cpu_temp), ('GPU', (details or {}).get('temp_c'))):
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                continue
+            if 0 < value < 150:
+                parts.append(f"{name} {value:.0f} °C")
+        if parts:
+            lbl.setText("Now: " + "  ·  ".join(parts))
+        elif details or cpu_temp is not None:
+            lbl.setText("Now: no temperature reading on this computer")
+        else:
+            lbl.setText("Now: reading…")
 
     def _on_gpu_ready(self, val: float):
         if not self._g_gpu:
@@ -1670,8 +1691,9 @@ class GUIView(QWidget):
             v.addWidget(c)
             return c
 
-        self.chk_notify_scan = check("AntiVirus scan finished", 'notify_scan')
-        self.chk_notify_vpn = check("VPN connected, failed to connect or dropped", 'notify_vpn')
+        self.chk_notify_scan = check("AntiVirus scan started and finished", 'notify_scan')
+        self.chk_notify_vpn = check(
+            "VPN connected, disconnected, dropped by itself or failed to connect", 'notify_vpn')
 
         temp_row = QHBoxLayout()
         temp_row.setSpacing(6)
@@ -1704,16 +1726,22 @@ class GUIView(QWidget):
         self.spin_temp_limit.valueChanged.connect(limit_changed)
         temp_row.addWidget(self.chk_notify_temp)
         temp_row.addWidget(self.spin_temp_limit)
+        self.lbl_temp_now = QLabel("Now: reading…")
+        self.lbl_temp_now.setStyleSheet("color: #888888;")
+        temp_row.addSpacing(8)
+        temp_row.addWidget(self.lbl_temp_now)
         temp_row.addStretch()
         v.addLayout(temp_row)
+        self._show_temp_now(self._gpu_info, self._cpu_temp)
 
         hint = QLabel(
-            "Shown in Notification Center while the ST icon is in the menu bar, otherwise "
-            "as a small popup in the top-right corner. The temperature is checked every "
-            "15 seconds (Apple Silicon Macs)." if IS_MAC else
-            "Shown as Windows notifications from the ST icon in the system tray. The "
-            "temperature is checked every 15 seconds; the CPU reading depends on your PC "
-            "reporting it, the GPU reading needs an NVIDIA graphics card.")
+            "Notifications pop up in the top-right corner of your screen, above all windows, "
+            "and close after a few seconds; click one to open ST. The temperature is "
+            "checked every 15 seconds (Apple Silicon Macs)." if IS_MAC else
+            "Notifications pop up in the bottom-right corner of your screen, above all "
+            "windows, and close after a few seconds; click one to open ST. The temperature "
+            "is checked every 15 seconds; the CPU reading depends on your PC reporting it, "
+            "the GPU reading needs an NVIDIA graphics card.")
         hint.setWordWrap(True)
         hint.setStyleSheet("font-size: 10px; color: #888888;")
         v.addWidget(hint)

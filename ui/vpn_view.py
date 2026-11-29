@@ -75,6 +75,7 @@ class VpnView(QWidget):
         self._dl_worker: _DownloadWorker | None = None
         self._ip_worker: _IpWorker | None = None
         self._was_connected = False
+        self._net_ok_shown = True          # False while Tor has lost the network (see _check_network)
         self._last_circuit_refresh = 0.0
 
         self._build_ui()
@@ -405,6 +406,7 @@ class VpnView(QWidget):
                          'Your traffic now goes through Tor and your real IP address is hidden.',
                          QSystemTrayIcon.Information, 5000)
         self._was_connected = True
+        self._net_ok_shown = True
         self._status_lbl.setText('● CONNECTED  —  Your traffic is anonymized')
         self._status_lbl.setStyleSheet('color: #00cc33; font-weight: bold;')
         self._connect_btn.setText('Disconnect')
@@ -439,6 +441,9 @@ class VpnView(QWidget):
                 QMessageBox.warning(self, 'ST-VPN', f'Could not restore the network settings:\n{err}')
             return
         self._was_connected = False
+        self._notify_vpn('ST-VPN  —  Disconnected',
+                         'The VPN is off. Your real IP address is visible to websites again.',
+                         QSystemTrayIcon.Information, 6000)
         self._status_lbl.setText('● DISCONNECTED')
         self._status_lbl.setStyleSheet('color: #ff4444;')
         self._connect_btn.setText('Connect')
@@ -459,24 +464,31 @@ class VpnView(QWidget):
         QTimer.singleShot(1500, self._fetch_ip)
 
     def _notify_vpn(self, title: str, msg: str, icon, ms: int) -> None:
-        """Popup for VPN events (Settings › Notifications › VPN)."""
+        """Popup for VPN events (Settings › Notifications › VPN); a click opens this tab."""
         mw = self.window()
         if hasattr(mw, 'notify_event'):
-            mw.notify_event('vpn', title, msg, icon, ms)
+            mw.notify_event('vpn', title, msg, icon, ms, open_tab='vpn')
 
-    def _warn_disconnected(self):
-        self._notify_vpn(
-            'ST-VPN  —  Disconnected!',
-            'Your VPN protection is OFF.\n'
-            'Your real IP address is now visible to the internet.',
-            QSystemTrayIcon.Warning, 7000,
-        )
-        QMessageBox.warning(
-            self, 'ST-VPN Disconnected',
-            'ST-VPN has been turned OFF.\n\n'
-            'Your real IP address is now visible to websites and services.\n\n'
-            'Click Connect to restore your anonymity.',
-        )
+    def _check_network(self):
+        """While connected: Tor still running but no longer reaching the Tor network (e.g.
+        Wi-Fi dropped) shows as interrupted, and as connected again once it's back."""
+        ok = self._mgr.network_ok()
+        if ok == self._net_ok_shown:
+            return
+        self._net_ok_shown = ok
+        if not ok:
+            self._status_lbl.setText('● CONNECTION INTERRUPTED  —  Tor is trying to reconnect')
+            self._status_lbl.setStyleSheet('color: #ffaa00; font-weight: bold;')
+            self._notify_vpn('ST-VPN  —  Connection Interrupted',
+                             'Tor lost its connection to the network and keeps trying to '
+                             'reconnect. Websites will not load until it is back.',
+                             QSystemTrayIcon.Warning, 8000)
+        else:
+            self._status_lbl.setText('● CONNECTED  —  Your traffic is anonymized')
+            self._status_lbl.setStyleSheet('color: #00cc33; font-weight: bold;')
+            self._notify_vpn('ST-VPN  —  Connection Restored',
+                             'Tor is connected again. Your traffic goes through Tor.',
+                             QSystemTrayIcon.Information, 5000)
 
     # ── new identity ──────────────────────────────────────────────────────────
 
@@ -585,7 +597,7 @@ class VpnView(QWidget):
                 lbl.setText('  '.join(parts) if parts else '(resolving…)')
             else:
                 lbl.setText('—')
-        if self._mgr.is_connected():
+        if self._mgr.is_connected() and self._net_ok_shown:
             self._status_lbl.setText('● CONNECTED  —  Your traffic is anonymized')
 
     # ── stats tick ────────────────────────────────────────────────────────────
@@ -597,6 +609,7 @@ class VpnView(QWidget):
                 if self._mgr.had_unexpected_drop():
                     self._on_unexpected_drop()
             return
+        self._check_network()
         s = self._mgr.get_stats()
         self._dur_lbl.setText(self._mgr.fmt_duration(s.duration_s))
         self._sent_lbl.setText(self._mgr.fmt_bytes(s.bytes_sent))

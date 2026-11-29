@@ -115,8 +115,32 @@ def _smoke_test(app, window, seconds: float) -> None:
         if glass.native_blur_supported() and not native.is_visible():
             errors.append("macOS Glass theme: the native blur is not behind the window")
 
+    def check_notifications():
+        # Settings › Notifications › Show a test notification: ST's own popup must really be
+        # on screen (macOS: at notification level, above every app's windows)
+        from PySide6.QtGui import QGuiApplication
+        from ui import toast
+        window.test_notification()
+        app.processEvents()
+        t = toast._open[-1] if toast._open else None
+        level = t.float_above_all() if t is not None else None
+        area = QGuiApplication.primaryScreen().availableGeometry()
+        on_screen = bool(t is not None and t.isVisible() and area.contains(t.frameGeometry()))
+        print(f"SMOKE notification visible={bool(t is not None and t.isVisible())} "
+              f"on_screen={on_screen} at={t.frameGeometry().getRect() if t is not None else None} "
+              f"screen={area.getRect()} mac_level={level}", flush=True)
+        if not on_screen:
+            errors.append("Notifications: the popup did not appear on screen")
+        if sys.platform == "darwin" and app.platformName() == "cocoa" and level != 25:
+            errors.append(f"Notifications: the popup is not above other windows (level {level})")
+        # What the temperature warning compares with its limit (None = no reading here)
+        perf = window.gui._perf
+        print(f"SMOKE temperature cpu={perf.cpu_temp()!r} gpu={perf.gpu_details().get('temp_c')!r}",
+              flush=True)
+
     def visit_tabs():
         check_glass()
+        check_notifications()
         from PySide6.QtGui import QFontInfo
         from core.osinfo import mac_app_bundle, own_executable
         print(f"SMOKE executable={sys.executable!r} own={own_executable()!r} "

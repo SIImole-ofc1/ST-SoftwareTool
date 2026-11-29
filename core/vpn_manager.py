@@ -186,6 +186,8 @@ class TorVpnManager:
         self._ks_active       = False
         self._unexpected_drop = False
         self._monitor_stop    = threading.Event()
+        self._net_ok          = True    # see network_ok()
+        self._offline_checks  = 0
 
     # ── public: tor location ──────────────────────────────────────────────────
 
@@ -335,6 +337,9 @@ class TorVpnManager:
             self._connected  = True
             self._start_time = time.monotonic()
             self._bytes_base = _net_bytes()
+            self._unexpected_drop = False
+            self._net_ok = True
+            self._offline_checks = 0
 
         # Fetch circuit info in background (doesn't block connect)
         threading.Thread(target=self._refresh_circuit, daemon=True).start()
@@ -808,7 +813,9 @@ class TorVpnManager:
         self._monitor_stop.set()
 
     def _monitor_loop(self):
-        """Poll Tor process every 2 s; fire kill switch if it dies unexpectedly."""
+        """Poll Tor process every 2 s; fire kill switch if it dies unexpectedly. Every 10 s
+        also ask Tor whether it still reaches the Tor network (network_ok())."""
+        tick = 0
         while not self._monitor_stop.wait(2):
             with self._lock:
                 if not self._connected:
@@ -820,12 +827,34 @@ class TorVpnManager:
                 with self._lock:
                     self._connected = False
                     self._circuit   = []
+                    # Set together with _connected: the UI checks both every second, and on
+                    # macOS restoring the proxy below waits for a password, so a flag set
+                    # after it was missed and the drop was never reported.
+                    self._unexpected_drop = True
                 # macOS kill switch: leave the proxy pointing at the stopped Tor, so apps that
                 # use it can't connect at all (no leak) until Reconnect or the switch is off.
                 if not (IS_MAC and self._ks_active):
                     self._set_proxy(False)
-                self._unexpected_drop = True
                 return
+            tick += 1
+            if tick % 5 == 0:
+                online = self._probe_online()
+                if online is not None:
+                    # Two failed checks in a row (~20 s) before reporting it, so a single
+                    # slow answer while Tor rebuilds a circuit doesn't count
+                    self._offline_checks = 0 if online else self._offline_checks + 1
+                    self._net_ok = self._offline_checks < 2
+
+    def _probe_online(self) -> Optional[bool]:
+        """True / False: whether Tor has a working circuit right now. None: no answer."""
+        resp = self._ctrl_cmd('GETINFO status/circuit-established')
+        m = re.search(r'circuit-established=(\d)', resp)
+        return None if m is None else m.group(1) == '1'
+
+    def network_ok(self) -> bool:
+        """False while Tor is running but has lost its connection to the Tor network
+        (e.g. Wi-Fi dropped); it keeps trying and this turns True again once it's back."""
+        return self._net_ok
 
     def _ks_activate(self) -> bool:
         """Add a Windows Firewall rule that blocks ALL outbound traffic.
