@@ -277,7 +277,7 @@ class GUIView(QWidget):
     widgets_changed     = Signal()           # Settings › Widgets & Menu Bar changed
     speed_test_done     = Signal(dict)       # Device Manager › Speed Test finished
     performance_changed = Signal(bool)       # Settings › Theme › Performance mode
-    terminal_rays_changed = Signal(bool)     # Settings › Terminal › light rays on / off
+    terminal_rays_changed = Signal(str)      # Settings › Terminal › background / movement changed
 
     def __init__(self, manager, parent=None):
         super().__init__(parent)
@@ -1290,16 +1290,49 @@ class GUIView(QWidget):
             self.manager.settings.get("terminal_suggestions", True)
         )
         tbox_l.addWidget(self.chk_suggestions)
-        self.chk_terminal_rays = QCheckBox(
-            "Animated light rays behind the terminal (they hold still in Performance mode)")
-        self.chk_terminal_rays.setChecked(bool(self.manager.settings.get("terminal_rays", True)))
+        from ui.terminal_widget import background_choice
+        kind, motion = background_choice(self.manager.settings)
+        bg_grid = QGridLayout()
+        bg_grid.setHorizontalSpacing(8)
+        bg_grid.addWidget(QLabel("Background behind the terminal:"), 0, 0)
+        self.cmb_terminal_bg = QComboBox()
+        for label, key in (("Light rays", "light_rays"), ("Prism", "prism"),
+                           ("Side rays", "side_rays"), ("None", "none")):
+            self.cmb_terminal_bg.addItem(label, key)
+        self.cmb_terminal_bg.setCurrentIndex(max(0, self.cmb_terminal_bg.findData(kind)))
+        self.cmb_terminal_bg.setToolTip(
+            "Light rays: soft light falling from the top.\n"
+            "Prism: a glowing prism of rainbow light that slowly turns.\n"
+            "Side rays: warm and cool beams shining in from the top-right.\n"
+            "None: a plain background.\n"
+            "Prism and Side rays are drawn by the graphics chip; without it, the light rays "
+            "are shown.")
+        bg_grid.addWidget(self.cmb_terminal_bg, 0, 1)
+        bg_grid.addWidget(QLabel("Movement:"), 1, 0)
+        self.cmb_terminal_motion = QComboBox()
+        self.cmb_terminal_motion.addItem("Animated", "animated")
+        self.cmb_terminal_motion.addItem("Still (no movement)", "still")
+        self.cmb_terminal_motion.setCurrentIndex(max(0, self.cmb_terminal_motion.findData(motion)))
+        self.cmb_terminal_motion.setToolTip(
+            "Animated: it moves smoothly on its own (it holds still in Performance mode).\n"
+            "Still: the same picture without movement — no CPU use.")
+        self.cmb_terminal_motion.setEnabled(kind != "none")
+        bg_grid.addWidget(self.cmb_terminal_motion, 1, 1)
+        bg_grid.setColumnStretch(2, 1)
 
-        def rays_toggled(on):
-            self.manager.settings["terminal_rays"] = bool(on)
+        def background_changed(_index=None):
+            kind = self.cmb_terminal_bg.currentData()
+            s = self.manager.settings
+            s["terminal_background"] = kind
+            s["terminal_bg_motion"] = self.cmb_terminal_motion.currentData()
+            s["terminal_rays"] = kind != "none"          # what older versions read
+            s.pop("terminal_rays_mode", None)
+            self.cmb_terminal_motion.setEnabled(kind != "none")
             self._save_settings_quietly()
-            self.terminal_rays_changed.emit(bool(on))
-        self.chk_terminal_rays.toggled.connect(rays_toggled)
-        tbox_l.addWidget(self.chk_terminal_rays)
+            self.terminal_rays_changed.emit(kind)
+        self.cmb_terminal_bg.currentIndexChanged.connect(background_changed)
+        self.cmb_terminal_motion.currentIndexChanged.connect(background_changed)
+        tbox_l.addLayout(bg_grid)
         layout.addWidget(terminal_box)
 
         # ── Protection & Privacy ──────────────────────────────────────────────

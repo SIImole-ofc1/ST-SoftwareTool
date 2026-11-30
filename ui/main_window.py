@@ -588,7 +588,7 @@ class MainWindow(QMainWindow):
         self.gui.widgets_changed.connect(self._apply_widget_settings)
         self.gui.speed_test_done.connect(self._on_speed_test)
         self.gui.performance_changed.connect(self._apply_performance)
-        self.gui.terminal_rays_changed.connect(self.terminal.set_light_rays)
+        self.gui.terminal_rays_changed.connect(self.terminal.reload_background)
         self.gui.uninstall_requested.connect(self.uninstall_app)
         self.gui.files_open_terminal.connect(self._open_terminal_at)
         self.stack.addWidget(self.gui)         # index 1

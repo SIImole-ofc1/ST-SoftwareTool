@@ -154,6 +154,21 @@ def _smoke_test(app, window, seconds: float) -> None:
                 errors.append(f"Terminal light rays: the macOS layer is not right ({state})")
         elif t._rays.render(120, 60).isNull():
             errors.append("Terminal light rays: nothing was drawn")
+        # The other backgrounds (Prism, Side rays) run on the graphics chip: one frame each
+        from ui import gl_background
+        gl_ok = gl_background.available()
+        lit = {}
+        if gl_ok:
+            for name, cls in (("prism", gl_background.Prism), ("side_rays", gl_background.SideRays)):
+                bg = cls(intro=False)
+                bg.step(0.5)
+                img = bg.render(160, 90)
+                lit[name] = sum(img.pixelColor(x, y).alpha() for x in range(0, 160, 8)
+                                for y in range(0, 90, 6)) > 0
+        print(f"SMOKE terminal backgrounds opengl={gl_ok} lit={lit}", flush=True)
+        if sys.platform == "darwin" and app.platformName() == "cocoa":
+            if not gl_ok or not all(lit.values()):
+                errors.append(f"Terminal backgrounds: Prism / Side rays not drawn (opengl={gl_ok}, {lit})")
 
     def visit_tabs():
         check_glass()

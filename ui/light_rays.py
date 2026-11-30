@@ -48,6 +48,9 @@ _WHITE = [QColor(255, 255, 255, a) for a in range(256)]   # white at every brigh
 class LightRays:
     """State and drawing of the rays. step() advances them, render() draws a frame."""
 
+    detail = 0.25        # rendered at a quarter of the size (soft light: scaled up smoothly)
+    fps = 8              # macOS: new frames a second, cross-faded by the graphics chip
+
     def __init__(self, color: str = '#ffffff', speed: float = 1.0, spread: float = 0.5,
                  length: float = 3.0, density: float = 1.0, sharpness: float = 0.35,
                  glow: float = 0.6, haze: float = 0.25, atmosphere: float = 1.0,
@@ -82,9 +85,10 @@ class LightRays:
                                         for i in range(n + 1)]
         return dirs
 
-    def take_state(self, other: 'LightRays') -> None:
+    def take_state(self, other) -> None:
         """Carry on from another instance (theme changed): same moment, no second intro."""
-        self.time, self.opening, self.aim = other.time, other.opening, list(other.aim)
+        if isinstance(other, LightRays):
+            self.time, self.opening, self.aim = other.time, other.opening, list(other.aim)
 
     def step(self, dt: float, pointer=None) -> None:
         """Advance by dt seconds. pointer: the mouse as (x, y) fractions of the area, or None."""

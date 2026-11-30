@@ -1,7 +1,7 @@
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QLineEdit, QCompleter,
                                QFrame, QApplication)
 from PySide6.QtCore import Qt, Signal, QEvent, QThread, QTimer, QRect, QRectF
-from PySide6.QtGui import QFont, QColor, QTextCursor, QFontMetrics, QPainter, QCursor
+from PySide6.QtGui import QFont, QColor, QTextCursor, QFontMetrics, QPainter
 import re
 import time
 import os
@@ -102,6 +102,31 @@ _RAYS_CPU_BUDGET = 0.08   # the rays may use at most ~8% of one CPU core: slower
                           # bigger windows and Retina screens get fewer frames, never more load
 _RAYS_LAYER_FPS = 8       # macOS: new pictures a second; the graphics chip cross-fades
                           # between them, so the motion stays smooth at a fraction of the CPU
+
+
+BACKGROUNDS = ("light_rays", "prism", "side_rays", "none")
+# How strongly the shader backgrounds show (they are brighter than the soft light rays):
+# on dark backgrounds they add light, on light ones they are laid on as ink
+_GL_OPACITY = {"prism": (0.8, 0.55), "side_rays": (0.95, 0.75)}
+
+
+def background_choice(settings: dict) -> tuple:
+    """Settings › Terminal: (background, movement) — background one of BACKGROUNDS,
+    movement "animated" or "still". Older settings had terminal_rays on / off."""
+    kind = settings.get("terminal_background")
+    if kind not in BACKGROUNDS:
+        off = settings.get("terminal_rays_mode") == "off" or settings.get("terminal_rays") is False
+        kind = "none" if off else "light_rays"
+    motion = settings.get("terminal_bg_motion")
+    if motion not in ("animated", "still"):
+        motion = "still" if settings.get("terminal_rays_mode") == "still" else "animated"
+    return kind, motion
+
+
+def rays_mode(settings: dict) -> str:
+    """Movement of the background ("animated" / "still"), or "off" with no background."""
+    kind, motion = background_choice(settings)
+    return "off" if kind == "none" else motion
 
 
 def _qcolor(css: str) -> QColor:
@@ -251,6 +276,7 @@ class TerminalWidget(QWidget):
         self._rays_timer.timeout.connect(self._rays_tick)
         self._rays_cost = 0.0        # ms per frame (moving average), sets the frame rate
         self._rays_layer = None      # macOS: the Core Animation layer that shows them
+        self._rays_kind = "none"     # which background: see background_choice()
 
         self._build_ui()
         self._setup_completer()
@@ -655,12 +681,13 @@ class TerminalWidget(QWidget):
         if img is not None and img.width() == w and img.height() == h:
             return img
         from PySide6.QtGui import QImage
-        small = self._rays.render(max(64, w // 3), max(32, h // 3))
+        small = self._render_bg(max(64, int(w * self._rays.detail)),
+                                max(32, int(h * self._rays.detail)))
         bg = _qcolor(self._palette["bg"])
         base = QImage(small.size(), QImage.Format_ARGB32_Premultiplied)
         base.fill(bg)
         q = QPainter(base)
-        q.setOpacity(self._rays_style.get("opacity", 0.5))
+        q.setOpacity(self._bg_opacity())
         q.setCompositionMode(QPainter.CompositionMode_SourceOver if self._rays_style.get("ink")
                              else QPainter.CompositionMode_Plus)
         q.drawImage(0, 0, small)
@@ -669,25 +696,35 @@ class TerminalWidget(QWidget):
         return img
 
     def _configure_rays(self):
-        """Settings › Terminal › light rays, and the theme's look of them."""
+        """Settings › Terminal › background (light rays / Prism / Side rays / none), and the
+        theme's look of it."""
         from ui import light_rays
         key = self._theme
         if key == glass.THEME_KEY:
             key = "glass_dark" if glass.is_dark() else "glass_light"
-        style = _RAYS.get(key) if self.manager.settings.get("terminal_rays", True) else None
+        kind, _motion = background_choice(self.manager.settings)
+        style = _RAYS.get(key) if kind != "none" else None
         old = self._rays
-        if style is None:
-            self._rays = None
-        else:
+        new = None
+        if style is not None and kind in ("prism", "side_rays"):
+            from ui import gl_background
+            cls = gl_background.Prism if kind == "prism" else gl_background.SideRays
+            if cls.available():
+                new = cls(ink=bool(style.get("ink")))
+            else:
+                kind = "light_rays"             # no OpenGL here: the light rays instead
+        if style is not None and new is None:
             params = {k: v for k, v in style.items() if k not in ("opacity", "ink")}
             if style.get("ink"):
                 params["glow"] = 0.25           # a dark glow would smudge the top lines
             else:
                 params["glow"] = 0.35           # softer than the original: text sits on top
             params.setdefault("speed", 0.7)
-            self._rays = light_rays.LightRays(**params)
-            if old is not None:
-                self._rays.take_state(old)
+            new = light_rays.LightRays(**params)
+        if new is not None and old is not None:
+            new.take_state(old)                 # same background: carry on, no second intro
+        self._rays = new
+        self._rays_kind = kind if new is not None else "none"
         self._rays_style = style or {}
         self._rays_img = None
         self._rays_cost = 0.0
@@ -695,8 +732,29 @@ class TerminalWidget(QWidget):
         self._sync_rays()
         self.update()
 
+    def _bg_opacity(self) -> float:
+        pair = _GL_OPACITY.get(self._rays_kind)
+        if pair is None:
+            return self._rays_style.get("opacity", 0.5)
+        return pair[1] if self._rays_style.get("ink") else pair[0]
+
+    def _render_bg(self, w: int, h: int):
+        """A frame of the background; if the graphics chip fails, switch to the light rays."""
+        try:
+            return self._rays.render(w, h)
+        except Exception as exc:
+            print(f"[terminal background] {exc} — using the light rays", file=sys.stderr)
+            self.manager.settings["terminal_background"] = "light_rays"
+            self._configure_rays()
+            return self._rays.render(w, h)
+
+    def reload_background(self, *_):
+        """Settings › Terminal changed (saved by the caller)."""
+        self._configure_rays()
+
     def set_light_rays(self, on: bool):
-        """Settings › Terminal: turn the rays on / off (saved by the caller)."""
+        """Turn the background on (light rays) or off (saved by the caller)."""
+        self.manager.settings["terminal_background"] = "light_rays" if on else "none"
         self.manager.settings["terminal_rays"] = bool(on)
         self._configure_rays()
 
@@ -727,7 +785,7 @@ class TerminalWidget(QWidget):
         if self._rays is None:
             layer.set_visible(False)
             return
-        layer.set_look(self._rays_style.get("opacity", 0.5),
+        layer.set_look(self._bg_opacity(),
                        additive=not self._rays_style.get("ink"))
 
     def _update_layer(self, fade: float = 0.0):
@@ -739,7 +797,8 @@ class TerminalWidget(QWidget):
         top_left = self.mapTo(self.window(), text.topLeft())
         self._rays_layer.set_frame(top_left.x(), top_left.y(), text.width(), text.height())
         self._rays_layer.set_image(
-            self._rays.render(max(48, text.width() // 4), max(24, text.height() // 4)), fade)
+            self._render_bg(max(48, int(text.width() * self._rays.detail)),
+                            max(24, int(text.height() * self._rays.detail))), fade)
 
     # moving or holding still
 
@@ -749,12 +808,14 @@ class TerminalWidget(QWidget):
         return (self._rays is not None and self.isVisible()
                 and not (self.window().windowState() & Qt.WindowMinimized)
                 and app is not None and app.applicationState() == Qt.ApplicationActive
-                and perf_mode.animations_on(self.manager.settings))
+                and perf_mode.animations_on(self.manager.settings)
+                and rays_mode(self.manager.settings) == "animated")
 
     def _sync_rays(self):
         from ui import perf_mode
         if (self._rays is not None and self._rays.opening < 1.0
-                and not perf_mode.animations_on(self.manager.settings)):
+                and (not perf_mode.animations_on(self.manager.settings)
+                     or rays_mode(self.manager.settings) != "animated")):
             self._rays.opening = 1.0            # a still frame: show it complete
             self._rays_img = None
         shown = self._rays is not None and self.isVisible()
@@ -778,11 +839,7 @@ class TerminalWidget(QWidget):
         now = time.monotonic()
         dt, self._rays_clock = now - self._rays_clock, now
         text = self._text_rect()
-        pos = self.mapFromGlobal(QCursor.pos())
-        pointer = None
-        if text.contains(pos) and text.width() > 0 and text.height() > 0:
-            pointer = ((pos.x() - text.x()) / text.width(), (pos.y() - text.y()) / text.height())
-        self._rays.step(dt, pointer)
+        self._rays.step(dt, None)               # smooth motion only: it never follows the mouse
         self._rays_img = None
         # Draw the frame right away so it can be timed, then pick the frame rate that keeps
         # the rays within the CPU budget
@@ -794,7 +851,7 @@ class TerminalWidget(QWidget):
             self.repaint(text)
         cost = (time.perf_counter() - t0) * 1000.0
         self._rays_cost = cost if self._rays_cost == 0.0 else self._rays_cost * 0.85 + cost * 0.15
-        fastest = 1000 / (_RAYS_LAYER_FPS if layer else _RAYS_MAX_FPS)
+        fastest = 1000 / (getattr(self._rays, "fps", _RAYS_LAYER_FPS) if layer else _RAYS_MAX_FPS)
         interval = int(max(fastest, min(1000 / _RAYS_MIN_FPS, self._rays_cost / _RAYS_CPU_BUDGET)))
         if abs(interval - self._rays_timer.interval()) > 4:
             self._rays_timer.setInterval(interval)
