@@ -70,6 +70,12 @@ class MainWindow(QMainWindow):
         self._scanner.set_auto_block(
             self.manager.settings.get('auto_block_threats', True)
         )
+        # The hourly scan skips the locations ignored in the AntiVirus tab, and its findings
+        # (with what it quarantined automatically) show up in that tab
+        av_view = self.gui._antivirus_view
+        self._scanner.set_ignored(av_view.ignored_locations())
+        av_view.ignored_changed.connect(self._scanner.set_ignored)
+        self._scanner.results.connect(av_view.show_background_results)
         if self.manager.settings.get('hourly_scan', True):
             self._scanner.start()
 
@@ -582,6 +588,7 @@ class MainWindow(QMainWindow):
         self.gui.widgets_changed.connect(self._apply_widget_settings)
         self.gui.speed_test_done.connect(self._on_speed_test)
         self.gui.performance_changed.connect(self._apply_performance)
+        self.gui.terminal_rays_changed.connect(self.terminal.set_light_rays)
         self.gui.uninstall_requested.connect(self.uninstall_app)
         self.gui.files_open_terminal.connect(self._open_terminal_at)
         self.stack.addWidget(self.gui)         # index 1
@@ -1259,6 +1266,7 @@ class MainWindow(QMainWindow):
     def _apply_performance(self, _on: bool = False):
         """Settings › Theme › Performance mode changed: refresh live numbers at its pace."""
         from ui import perf_mode
+        self.terminal.refresh_light_rays()         # the rays move only with animations on
         if getattr(self, '_popup_timer', None) is not None:
             self._popup_timer.setInterval(perf_mode.interval(1000))
         if getattr(self, '_music_timer', None) is not None:

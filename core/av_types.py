@@ -24,14 +24,40 @@ class ThreatEntry:
     svc_name:    str  = ''
     blocked:     bool = False
     confirmed:   bool = False     # True = identified by a detection engine, not a guess
+    # What ST did about it — shown in the AntiVirus tab, so it's never a mystery
+    action:      str  = ''        # e.g. "Moved to quarantine (…)" / "Program stopped (PID 12)"
+    action_at:   str  = ''        # when, e.g. "23:41"
+    auto:        bool = False     # done automatically (hourly scan auto-block)
+    action_error: str = ''        # why the last attempt failed
+    ignored:     bool = False     # its location is on the "ignore" list now
+    quarantine_name: str = ''     # its file in the quarantine folder (for Restore)
+    found_by:    str  = ''        # 'Quick scan' / 'Full scan' / 'Hourly scan at 14:00'
 
     @property
     def severity_label(self) -> str:
-        if self.blocked:
-            return 'BLOCKED'
         return {'red': 'CRITICAL', 'orange': 'WARNING', 'green': 'CLEAN'}.get(
             self.severity, self.severity.upper()
         )
+
+    @property
+    def status_label(self) -> str:
+        """What ST did with it, in a few words (the AntiVirus tab's Status column)."""
+        if self.blocked:
+            done = {'process': 'Program stopped', 'registry': 'Startup entry removed',
+                    'task': 'Task disabled', 'service': 'Service disabled'}.get(
+                        self.threat_type, 'Quarantined')
+            return f'{done} automatically' if self.auto else done
+        if self.ignored:
+            return 'Ignored'
+        if self.action_error:
+            return 'Could not remove'
+        if self.severity == 'green' or self.threat_type == 'green':
+            return 'Clean'
+        if self.threat_type == 'info':
+            return 'Needs your attention'
+        if self.action:                       # e.g. restored from quarantine
+            return 'Restored'
+        return 'Not changed yet'
 
     @property
     def blockable(self) -> bool:

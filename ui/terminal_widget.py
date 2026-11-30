@@ -1,6 +1,9 @@
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QLineEdit, QCompleter, QFrame
-from PySide6.QtCore import Qt, Signal, QEvent, QThread
-from PySide6.QtGui import QFont, QColor, QTextCursor, QFontMetrics
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QTextEdit, QLineEdit, QCompleter,
+                               QFrame, QApplication)
+from PySide6.QtCore import Qt, Signal, QEvent, QThread, QTimer, QRect, QRectF
+from PySide6.QtGui import QFont, QColor, QTextCursor, QFontMetrics, QPainter, QCursor
+import re
+import time
 import os
 import subprocess
 import sys
@@ -81,6 +84,36 @@ _PALETTES = {
     "hc":      _HC,
     "win95":   _W95,
 }
+
+# Light rays behind the terminal (ui/light_rays.py), per theme: the light's colour, how
+# strongly it shows, and whether it adds light (dark backgrounds) or is laid on as soft
+# ink (light backgrounds). High Contrast has none: it must stay plain.
+_RAYS = {
+    "dark":    dict(color="#b6ffc8", opacity=0.55, ink=False, atmosphere=0.6),
+    "dark_bw": dict(color="#ffffff", opacity=0.50, ink=False, atmosphere=0.0, saturation=0.0),
+    "light":   dict(color="#1d3f73", opacity=0.30, ink=True,  atmosphere=0.0),
+    "win95":   dict(color="#ffffff", opacity=0.42, ink=False, atmosphere=1.0),
+    "glass_dark":  dict(color="#ffffff", opacity=0.50, ink=False, atmosphere=1.0),
+    "glass_light": dict(color="#1d3f73", opacity=0.22, ink=True,  atmosphere=0.0),
+}
+_RAYS_MAX_FPS = 30
+_RAYS_MIN_FPS = 8
+_RAYS_CPU_BUDGET = 0.08   # the rays may use at most ~8% of one CPU core: slower machines,
+                          # bigger windows and Retina screens get fewer frames, never more load
+_RAYS_LAYER_FPS = 8       # macOS: new pictures a second; the graphics chip cross-fades
+                          # between them, so the motion stays smooth at a fraction of the CPU
+
+
+def _qcolor(css: str) -> QColor:
+    """A QColor from "#rrggbb" or the glass theme's "rgba(r, g, b, a)" (a: 0–255)."""
+    m = re.match(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+))?\s*\)", css or "")
+    if m:
+        a = m.group(4)
+        alpha = 255 if a is None else (int(float(a) * 255) if float(a) <= 1 and "." in a
+                                       else int(float(a)))
+        return QColor(int(m.group(1)), int(m.group(2)), int(m.group(3)), max(0, min(255, alpha)))
+    return QColor(css)
+
 
 _FONT = QFont("Consolas", 10)
 
@@ -209,10 +242,24 @@ class TerminalWidget(QWidget):
         self._shell.finished.connect(self._on_shell_finished)
         self._shell_stopped = False
 
+        self._rays = None            # LightRays while they are on (see _configure_rays)
+        self._rays_img = None        # the current frame, re-rendered after each step
+        self._rays_style = {}
+        self._rays_clock = 0.0
+        self._rays_timer = QTimer(self)
+        self._rays_timer.setInterval(1000 // _RAYS_MAX_FPS)
+        self._rays_timer.timeout.connect(self._rays_tick)
+        self._rays_cost = 0.0        # ms per frame (moving average), sets the frame rate
+        self._rays_layer = None      # macOS: the Core Animation layer that shows them
+
         self._build_ui()
         self._setup_completer()
         self._apply_theme()
         self._show_banner()
+        self._configure_rays()
+        app = QApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.connect(lambda *_: self._sync_rays())
 
     # ── UI construction ───────────────────────────────────────────────────────
 
@@ -281,7 +328,7 @@ class TerminalWidget(QWidget):
             return
         txt_style = f"""
             QTextEdit {{
-                background-color: {p['bg']};
+                background: transparent;
                 color: {p['text']};
                 border: none;
                 padding: 8px;
@@ -308,7 +355,7 @@ class TerminalWidget(QWidget):
         self.setStyleSheet(f"#stTerminal {{ background: transparent; }}")
         txt_style = f"""
             QTextEdit {{
-                background: {p['bg']};
+                background: transparent;
                 color: {p['text']};
                 border: none;
                 padding: 10px 12px;
@@ -333,6 +380,8 @@ class TerminalWidget(QWidget):
         self._theme = theme
         self._palette = self._palette_for(theme)
         self._apply_theme()
+        self._configure_rays()
+        self.update()
         if keep_output:
             self._render_banner()
         else:
@@ -560,6 +609,211 @@ class TerminalWidget(QWidget):
         worker.start()
 
     # ── keyboard history navigation ───────────────────────────────────────────
+
+    # ── background: theme colour and the light rays ──────────────────────────
+    #
+    # macOS: the rays are a Core Animation layer over the text area (core/mac_appkit.py
+    # LightLayer); each frame only hands it a small new picture, the graphics chip scales and
+    # blends it — the terminal itself is not repainted. Elsewhere (and if that layer can't be
+    # made) the terminal paints them, at a frame rate that keeps within _RAYS_CPU_BUDGET.
+
+    def _text_rect(self) -> QRect:
+        """Where the banner and the output are: the part with the rays."""
+        return self.banner_area.geometry().united(self.output.geometry())
+
+    def _layer_on(self) -> bool:
+        layer = self._rays_layer
+        return self._rays is not None and layer is not None and layer.attached
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        text = self._text_rect()
+        if self._theme != glass.THEME_KEY:
+            p.fillRect(self.rect(), _qcolor(self._palette["input_bg"]))   # around the input
+        if (self._rays is not None and not self._layer_on()
+                and text.width() > 0 and text.height() > 0):
+            # one ready-made image (background + light): a plain copy, the cheapest draw
+            frame = self._rays_frame(text.width(), text.height())
+            p.setCompositionMode(QPainter.CompositionMode_Source if self._rays_opaque
+                                 else QPainter.CompositionMode_SourceOver)
+            p.drawImage(QRectF(text), frame)
+        else:
+            p.fillRect(text, _qcolor(self._palette["bg"]))
+        p.end()
+
+    @property
+    def _rays_opaque(self) -> bool:
+        return _qcolor(self._palette["bg"]).alpha() == 255
+
+    def _rays_small_size(self, text: QRect):
+        return max(64, text.width() // 3), max(32, text.height() // 3)
+
+    def _rays_frame(self, w: int, h: int):
+        """Background and light as one image at the terminal's size (not the Retina size:
+        soft light needs no more), rendered at a third of that and scaled up once per step."""
+        img = self._rays_img
+        if img is not None and img.width() == w and img.height() == h:
+            return img
+        from PySide6.QtGui import QImage
+        small = self._rays.render(max(64, w // 3), max(32, h // 3))
+        bg = _qcolor(self._palette["bg"])
+        base = QImage(small.size(), QImage.Format_ARGB32_Premultiplied)
+        base.fill(bg)
+        q = QPainter(base)
+        q.setOpacity(self._rays_style.get("opacity", 0.5))
+        q.setCompositionMode(QPainter.CompositionMode_SourceOver if self._rays_style.get("ink")
+                             else QPainter.CompositionMode_Plus)
+        q.drawImage(0, 0, small)
+        q.end()
+        img = self._rays_img = base.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        return img
+
+    def _configure_rays(self):
+        """Settings › Terminal › light rays, and the theme's look of them."""
+        from ui import light_rays
+        key = self._theme
+        if key == glass.THEME_KEY:
+            key = "glass_dark" if glass.is_dark() else "glass_light"
+        style = _RAYS.get(key) if self.manager.settings.get("terminal_rays", True) else None
+        old = self._rays
+        if style is None:
+            self._rays = None
+        else:
+            params = {k: v for k, v in style.items() if k not in ("opacity", "ink")}
+            if style.get("ink"):
+                params["glow"] = 0.25           # a dark glow would smudge the top lines
+            else:
+                params["glow"] = 0.35           # softer than the original: text sits on top
+            params.setdefault("speed", 0.7)
+            self._rays = light_rays.LightRays(**params)
+            if old is not None:
+                self._rays.take_state(old)
+        self._rays_style = style or {}
+        self._rays_img = None
+        self._rays_cost = 0.0
+        self._apply_layer_look()
+        self._sync_rays()
+        self.update()
+
+    def set_light_rays(self, on: bool):
+        """Settings › Terminal: turn the rays on / off (saved by the caller)."""
+        self.manager.settings["terminal_rays"] = bool(on)
+        self._configure_rays()
+
+    def refresh_light_rays(self):
+        """Performance mode / Animations changed: move or hold still accordingly."""
+        self._sync_rays()
+
+    # macOS layer
+
+    def _ensure_layer(self) -> bool:
+        if not IS_MAC or QApplication.platformName() != "cocoa":
+            return False
+        if self._rays_layer is None:
+            from core import mac_appkit
+            self._rays_layer = mac_appkit.LightLayer()
+        if not self._rays_layer.attached:
+            win = self.window()
+            if not win.isVisible() or not self._rays_layer.attach(int(win.winId())):
+                return False
+            self._apply_layer_look()
+            self.update()                       # from now on the terminal paints no rays
+        return True
+
+    def _apply_layer_look(self):
+        layer = self._rays_layer
+        if layer is None or not layer.attached:
+            return
+        if self._rays is None:
+            layer.set_visible(False)
+            return
+        layer.set_look(self._rays_style.get("opacity", 0.5),
+                       additive=not self._rays_style.get("ink"))
+
+    def _update_layer(self, fade: float = 0.0):
+        """Keep the layer over the text area and give it the current frame (a quarter of the
+        size: the graphics chip scales the soft light up smoothly)."""
+        text = self._text_rect()
+        if text.width() <= 0 or text.height() <= 0:
+            return
+        top_left = self.mapTo(self.window(), text.topLeft())
+        self._rays_layer.set_frame(top_left.x(), top_left.y(), text.width(), text.height())
+        self._rays_layer.set_image(
+            self._rays.render(max(48, text.width() // 4), max(24, text.height() // 4)), fade)
+
+    # moving or holding still
+
+    def _rays_should_move(self) -> bool:
+        from ui import perf_mode
+        app = QApplication.instance()
+        return (self._rays is not None and self.isVisible()
+                and not (self.window().windowState() & Qt.WindowMinimized)
+                and app is not None and app.applicationState() == Qt.ApplicationActive
+                and perf_mode.animations_on(self.manager.settings))
+
+    def _sync_rays(self):
+        from ui import perf_mode
+        if (self._rays is not None and self._rays.opening < 1.0
+                and not perf_mode.animations_on(self.manager.settings)):
+            self._rays.opening = 1.0            # a still frame: show it complete
+            self._rays_img = None
+        shown = self._rays is not None and self.isVisible()
+        if shown and self._ensure_layer():
+            self._update_layer()                # the current (or still) frame
+            self._rays_layer.set_visible(True)
+        elif self._rays_layer is not None and self._rays_layer.attached:
+            self._rays_layer.set_visible(False)
+        if self._rays_should_move():
+            if not self._rays_timer.isActive():
+                self._rays_clock = time.monotonic()
+                self._rays_timer.start()
+        else:
+            self._rays_timer.stop()
+            self.update(self._text_rect())
+
+    def _rays_tick(self):
+        if not self._rays_should_move():
+            self._rays_timer.stop()
+            return
+        now = time.monotonic()
+        dt, self._rays_clock = now - self._rays_clock, now
+        text = self._text_rect()
+        pos = self.mapFromGlobal(QCursor.pos())
+        pointer = None
+        if text.contains(pos) and text.width() > 0 and text.height() > 0:
+            pointer = ((pos.x() - text.x()) / text.width(), (pos.y() - text.y()) / text.height())
+        self._rays.step(dt, pointer)
+        self._rays_img = None
+        # Draw the frame right away so it can be timed, then pick the frame rate that keeps
+        # the rays within the CPU budget
+        t0 = time.perf_counter()
+        layer = self._layer_on()
+        if layer:
+            self._update_layer(fade=self._rays_timer.interval() / 1000.0)
+        else:
+            self.repaint(text)
+        cost = (time.perf_counter() - t0) * 1000.0
+        self._rays_cost = cost if self._rays_cost == 0.0 else self._rays_cost * 0.85 + cost * 0.15
+        fastest = 1000 / (_RAYS_LAYER_FPS if layer else _RAYS_MAX_FPS)
+        interval = int(max(fastest, min(1000 / _RAYS_MIN_FPS, self._rays_cost / _RAYS_CPU_BUDGET)))
+        if abs(interval - self._rays_timer.interval()) > 4:
+            self._rays_timer.setInterval(interval)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_rays()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._rays_timer.stop()
+        if self._rays_layer is not None and self._rays_layer.attached:
+            self._rays_layer.set_visible(False)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._rays_img = None
+        if self._layer_on() and self.isVisible():
+            self._update_layer()
 
     def eventFilter(self, obj, event):
         if obj is self.input_field and event.type() == QEvent.KeyPress:

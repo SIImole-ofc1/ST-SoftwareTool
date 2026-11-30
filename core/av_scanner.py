@@ -207,6 +207,19 @@ class AntivirusManager:
         self._user_visible = self._temps + tuple(norm(p) for p in (
             _home('Downloads'), _home('Desktop'), _home('Documents')))
         self._own_dirs = (norm(QUARANTINE_DIR),)
+        self._ignored: Tuple[str, ...] = ()           # set_ignored()
+        self._ignored_prefixes: Tuple[str, ...] = ()
+
+    def set_ignored(self, paths) -> None:
+        """Locations the user chose to ignore (AntiVirus › Ignore Location): never walked,
+        and nothing found inside them (running programs, startup items …) is reported."""
+        roots = tuple(norm(p).rstrip(os.sep) for p in (paths or ()) if p)
+        self._ignored = roots
+        self._ignored_prefixes = tuple(r + os.sep for r in roots)
+
+    def is_ignored(self, path: str) -> bool:
+        n = norm(path)
+        return bool(n) and (n in self._ignored or n.startswith(self._ignored_prefixes))
 
     def stop(self) -> None:
         self._stop = True
@@ -221,8 +234,8 @@ class AntivirusManager:
         """Quick-scan checks + the content of every file on every fixed drive."""
         return self._run('full', _full_locations(), progress_cb, threat_cb)
 
-    def block_threat(self, threat: ThreatEntry) -> Tuple[bool, str]:
-        return block_threat(threat)
+    def block_threat(self, threat: ThreatEntry, allow_admin: bool = False) -> Tuple[bool, str]:
+        return block_threat(threat, allow_admin)
 
     # ── orchestration ─────────────────────────────────────────────────────────
 
@@ -234,7 +247,7 @@ class AntivirusManager:
 
         def emit(t: ThreatEntry) -> None:
             key = (t.category, norm(t.file_path) or t.path)
-            if key in reported:
+            if key in reported or (t.file_path and self.is_ignored(t.file_path)):
                 return
             reported.add(key)
             threats.append(t)
@@ -311,6 +324,8 @@ class AntivirusManager:
             dn = norm(d)
             if dn in self._walked or dn.startswith(self._own_dirs):
                 continue
+            if self._ignored and (dn in self._ignored or dn.startswith(self._ignored_prefixes)):
+                continue                # AntiVirus › Ignore Location
             if IS_WINDOWS:
                 if any(s in dn for s in _SKIP_DIRS_WIN):
                     continue

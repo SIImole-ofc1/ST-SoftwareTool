@@ -138,9 +138,27 @@ def _smoke_test(app, window, seconds: float) -> None:
         print(f"SMOKE temperature cpu={perf.cpu_temp()!r} gpu={perf.gpu_details().get('temp_c')!r}",
               flush=True)
 
+    def check_terminal_rays():
+        # Settings › Terminal › light rays (on by default). macOS: a Core Animation layer over
+        # the terminal — attached, shown, upright, with a picture; elsewhere painted by the
+        # terminal itself
+        t = window.terminal
+        state = t._rays_layer.state() if t._rays_layer is not None else None
+        print(f"SMOKE terminal rays on={t._rays is not None} visible={t.isVisible()} "
+              f"layer={state}", flush=True)
+        if t._rays is None:
+            errors.append("Terminal light rays are off by default")
+        elif sys.platform == "darwin" and app.platformName() == "cocoa" and t.isVisible():
+            if not (state and state.get('attached') and not state.get('hidden')
+                    and state.get('has_image') and state.get('upright')):
+                errors.append(f"Terminal light rays: the macOS layer is not right ({state})")
+        elif t._rays.render(120, 60).isNull():
+            errors.append("Terminal light rays: nothing was drawn")
+
     def visit_tabs():
         check_glass()
         check_notifications()
+        check_terminal_rays()
         from PySide6.QtGui import QFontInfo
         from core.osinfo import mac_app_bundle, own_executable
         print(f"SMOKE executable={sys.executable!r} own={own_executable()!r} "

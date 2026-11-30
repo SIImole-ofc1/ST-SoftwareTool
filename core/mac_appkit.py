@@ -231,6 +231,180 @@ def _ask_accent_color() -> Optional[str]:
         return None
 
 
+class LightLayer:
+    """A Core Animation layer over part of a Qt window that shows a small image, scaled up and
+    blended by the graphics chip: the Terminal's light rays (ui/light_rays.py), animated
+    without repainting the terminal (a full Qt repaint of a Retina window costs ~8 ms a frame).
+    Layers take no mouse events, so clicks, selection and scrolling still reach Qt below."""
+
+    _PREMULTIPLIED_FIRST = 2          # kCGImageAlphaPremultipliedFirst
+    _BYTE_ORDER_32_LITTLE = 2 << 12   # kCGBitmapByteOrder32Little: QImage ARGB32 in memory
+
+    def __init__(self):
+        self._layer = None
+        self._host = None
+        self._failed = False
+        self._cg = self._cf = self._cs = None
+        self._frame = None
+
+    @property
+    def attached(self) -> bool:
+        return self._layer is not None
+
+    def attach(self, win_id: int) -> bool:
+        """Add the layer to the window's content (the QNSView of a top-level window)."""
+        if self._layer is not None:
+            return True
+        if self._failed or not IS_MAC:
+            return False
+        try:
+            vp = ctypes.c_void_p
+            cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library('CoreGraphics'))
+            cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library('CoreFoundation'))
+            cf.CFDataCreate.restype = vp
+            cf.CFDataCreate.argtypes = [vp, ctypes.c_char_p, ctypes.c_long]
+            cf.CFRelease.argtypes = [vp]
+            cg.CGDataProviderCreateWithCFData.restype = vp
+            cg.CGDataProviderCreateWithCFData.argtypes = [vp]
+            cg.CGDataProviderRelease.argtypes = [vp]
+            cg.CGColorSpaceCreateWithName.restype = vp
+            cg.CGColorSpaceCreateWithName.argtypes = [vp]
+            cg.CGImageCreate.restype = vp
+            cg.CGImageCreate.argtypes = [ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+                                         ctypes.c_size_t, ctypes.c_size_t, vp, ctypes.c_uint32,
+                                         vp, vp, ctypes.c_bool, ctypes.c_int32]
+            cg.CGImageRelease.argtypes = [vp]
+            srgb = vp.in_dll(cg, 'kCGColorSpaceSRGB')
+            self._cs = cg.CGColorSpaceCreateWithName(srgb)
+            self._cg, self._cf = cg, cf
+
+            view = vp(int(win_id))
+            _send(None, ctypes.c_bool)(view, _sel(b'setWantsLayer:'), True)
+            host = _send(vp)(view, _sel(b'layer'))
+            if not host:
+                raise OSError('the window has no layer')
+            layer = _send(vp)(_cls(b'CALayer'), _sel(b'layer'))
+            layer = _send(vp)(layer, _sel(b'retain'))
+            _send(None, ctypes.c_double)(layer, _sel(b'setZPosition:'), 1000.0)   # above Qt
+            _send(None, vp)(layer, _sel(b'setContentsGravity:'), _nsstring('resize'))
+            self._begin()
+            _send(None, ctypes.c_bool)(layer, _sel(b'setHidden:'), True)
+            _send(None, vp)(host, _sel(b'addSublayer:'), layer)
+            # Qt's view counts from the top (a flipped layer), which would draw the picture
+            # upside down — the light rising from the bottom. Flipping this layer as well
+            # cancels that out (checked: contentsAreFlipped turns False).
+            if _send(ctypes.c_bool)(layer, _sel(b'contentsAreFlipped')):
+                _send(None, ctypes.c_bool)(layer, _sel(b'setGeometryFlipped:'), True)
+            self._commit()
+            self._layer, self._host = layer, host
+            return True
+        except Exception as exc:
+            self._failed = True
+            print(f'[rays] native layer unavailable: {exc}', file=sys.stderr)
+            return False
+
+    def _begin(self):
+        tx = _cls(b'CATransaction')
+        _send(None)(tx, _sel(b'begin'))
+        _send(None, ctypes.c_bool)(tx, _sel(b'setDisableActions:'), True)   # no fades / slides
+
+    def _commit(self):
+        _send(None)(_cls(b'CATransaction'), _sel(b'commit'))
+
+    def set_frame(self, x: float, y: float, w: float, h: float) -> None:
+        """Where it covers, in the window's (Qt, top-left) coordinates, in points."""
+        if self._layer is None or (x, y, w, h) == self._frame:
+            return
+        self._frame = (x, y, w, h)
+        flipped = bool(_send(ctypes.c_bool)(self._host, _sel(b'isGeometryFlipped')))
+        if not flipped:                                   # Cocoa layers count y from the bottom
+            y = _bounds(self._host).h - y - h
+        self._begin()
+        _send(None, _NSRect)(self._layer, _sel(b'setFrame:'), _NSRect(x, y, w, h))
+        self._commit()
+
+    def set_image(self, image, fade: float = 0.0) -> None:
+        """A QImage in Format_ARGB32_Premultiplied (small: the layer scales it up). fade: the
+        graphics chip cross-fades from the previous image over this many seconds, so a few
+        new images a second still look like smooth motion."""
+        if self._layer is None:
+            return
+        w, h, bpl = image.width(), image.height(), image.bytesPerLine()
+        raw = bytes(image.constBits())[:bpl * h]
+        data = self._cf.CFDataCreate(None, raw, len(raw))
+        provider = self._cg.CGDataProviderCreateWithCFData(data)
+        cgimage = self._cg.CGImageCreate(w, h, 8, 32, bpl, self._cs,
+                                         self._PREMULTIPLIED_FIRST | self._BYTE_ORDER_32_LITTLE,
+                                         provider, None, True, 0)
+        if fade > 0:
+            tx = _cls(b'CATransaction')
+            _send(None)(tx, _sel(b'begin'))
+            _send(None, ctypes.c_double)(tx, _sel(b'setAnimationDuration:'), float(fade))
+            linear = _send(ctypes.c_void_p, ctypes.c_void_p)(
+                _cls(b'CAMediaTimingFunction'), _sel(b'functionWithName:'), _nsstring('linear'))
+            _send(None, ctypes.c_void_p)(tx, _sel(b'setAnimationTimingFunction:'), linear)
+        else:
+            self._begin()
+        _send(None, ctypes.c_void_p)(self._layer, _sel(b'setContents:'), cgimage)
+        self._commit()
+        self._cg.CGImageRelease(cgimage)
+        self._cg.CGDataProviderRelease(provider)
+        self._cf.CFRelease(data)
+
+    def set_look(self, opacity: float, additive: bool) -> None:
+        """How strongly it shows, and whether it adds light (plus) or lays on ink (normal)."""
+        if self._layer is None:
+            return
+        self._begin()
+        _send(None, ctypes.c_float)(self._layer, _sel(b'setOpacity:'), float(opacity))
+        _send(None, ctypes.c_void_p)(self._layer, _sel(b'setCompositingFilter:'),
+                                     _nsstring('plusL') if additive else None)
+        self._commit()
+
+    def set_visible(self, visible: bool) -> None:
+        if self._layer is None:
+            return
+        self._begin()
+        _send(None, ctypes.c_bool)(self._layer, _sel(b'setHidden:'), not visible)
+        self._commit()
+
+    def state(self) -> dict:
+        """For checks: attached, shown, frame, whether it has an image and its opacity."""
+        if self._layer is None:
+            return {'attached': False}
+        sup = _send(ctypes.c_void_p)(self._layer, _sel(b'superlayer'))
+        return {'attached': bool(sup),
+                'hidden': bool(_send(ctypes.c_bool)(self._layer, _sel(b'isHidden'))),
+                'frame': tuple(round(v, 1) for v in (lambda r: (r.x, r.y, r.w, r.h))(
+                    _bounds_of(self._layer, b'frame'))),
+                'has_image': bool(_send(ctypes.c_void_p)(self._layer, _sel(b'contents'))),
+                'opacity': round(float(_send(ctypes.c_float)(self._layer, _sel(b'opacity'))), 2),
+                'host_flipped': bool(_send(ctypes.c_bool)(self._host, _sel(b'isGeometryFlipped'))),
+                'upright': not bool(_send(ctypes.c_bool)(self._layer, _sel(b'contentsAreFlipped')))}
+
+    def detach(self) -> None:
+        if self._layer is None:
+            return
+        try:
+            self._begin()
+            _send(None)(self._layer, _sel(b'removeFromSuperlayer'))
+            self._commit()
+            _send(None)(self._layer, _sel(b'release'))
+        except Exception:
+            pass
+        self._layer = self._host = None
+        self._frame = None
+
+
+def _bounds_of(obj, selector: bytes) -> _NSRect:
+    """A CGRect-returning getter ([layer frame], [view bounds] …), Intel-safe."""
+    import platform
+    name = 'objc_msgSend_stret' if platform.machine() == 'x86_64' else 'objc_msgSend'
+    address = ctypes.cast(getattr(_runtime(), name), ctypes.c_void_p).value
+    fn = ctypes.CFUNCTYPE(_NSRect, ctypes.c_void_p, ctypes.c_void_p)(address)
+    return fn(obj, _sel(selector))
+
+
 class BlurBackdrop:
     """Native frosted glass behind a top-level Qt window — the blur macOS uses for sidebars,
     Control Center and widgets. Qt paints on top of it, so the window must be translucent

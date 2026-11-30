@@ -277,6 +277,7 @@ class GUIView(QWidget):
     widgets_changed     = Signal()           # Settings › Widgets & Menu Bar changed
     speed_test_done     = Signal(dict)       # Device Manager › Speed Test finished
     performance_changed = Signal(bool)       # Settings › Theme › Performance mode
+    terminal_rays_changed = Signal(bool)     # Settings › Terminal › light rays on / off
 
     def __init__(self, manager, parent=None):
         super().__init__(parent)
@@ -322,7 +323,8 @@ class GUIView(QWidget):
         self._svc_view        = ServicesView(self)       if IS_WINDOWS else None
         self._startup_view    = StartupView(self)        if (IS_WINDOWS or IS_MAC) else None
         self._dev_settings    = DeviceSettingsView(self) if IS_WINDOWS else None
-        self._antivirus_view  = AntivirusView(self)
+        self._antivirus_view  = AntivirusView(self, settings=self.manager.settings,
+                                              save=self._save_settings_quietly)
         self._vpn_view        = VpnView(self)            if (IS_WINDOWS or IS_MAC) else None
 
         self._build_ui()
@@ -1288,6 +1290,16 @@ class GUIView(QWidget):
             self.manager.settings.get("terminal_suggestions", True)
         )
         tbox_l.addWidget(self.chk_suggestions)
+        self.chk_terminal_rays = QCheckBox(
+            "Animated light rays behind the terminal (they hold still in Performance mode)")
+        self.chk_terminal_rays.setChecked(bool(self.manager.settings.get("terminal_rays", True)))
+
+        def rays_toggled(on):
+            self.manager.settings["terminal_rays"] = bool(on)
+            self._save_settings_quietly()
+            self.terminal_rays_changed.emit(bool(on))
+        self.chk_terminal_rays.toggled.connect(rays_toggled)
+        tbox_l.addWidget(self.chk_terminal_rays)
         layout.addWidget(terminal_box)
 
         # ── Protection & Privacy ──────────────────────────────────────────────

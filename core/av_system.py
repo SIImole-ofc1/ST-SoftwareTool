@@ -7,11 +7,13 @@ analyse those files with the detection engines.
 """
 from __future__ import annotations
 
+import errno
 import glob
 import hashlib
 import json
 import os
 import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,6 +23,8 @@ from typing import Callable, List, Tuple
 
 from core.av_engine import DATA_DIR, IS_WINDOWS, is_signed, security_center_products
 from core.av_types import ThreatEntry, file_threat, norm
+
+IS_MAC = sys.platform == 'darwin'
 
 if IS_WINDOWS:
     import winreg
@@ -404,8 +408,42 @@ def system_checks() -> List[Tuple[str, Callable[[set], List[ThreatEntry]]]]:
 
 # ══ blocking actions ══════════════════════════════════════════════════════════
 
-def block_threat(threat: ThreatEntry) -> Tuple[bool, str]:
-    """Quarantine / kill / remove the threat. Marks it blocked on success."""
+def block_threat(threat: ThreatEntry, allow_admin: bool = False) -> Tuple[bool, str]:
+    """Quarantine / kill / remove the threat. Marks it blocked on success and records what
+    was done (threat.action) or why it failed (threat.action_error), for the AntiVirus tab.
+    allow_admin (macOS): a file the user may not move (e.g. owned by root, like everything in
+    /opt/metasploit-framework) is moved with the administrator password."""
+    ok, msg = _block(threat, allow_admin)
+    if ok:
+        threat.action, threat.action_at, threat.action_error = msg, f'{datetime.now():%H:%M}', ''
+    else:
+        threat.action_error = msg
+    return ok, msg
+
+
+def block_threats(threats: List[ThreatEntry], allow_admin: bool = False
+                  ) -> List[Tuple[ThreatEntry, bool, str]]:
+    """Block several at once. On macOS, files that need the administrator password are moved
+    together with ONE password prompt."""
+    results: List[Tuple[ThreatEntry, bool, str]] = []
+    admin_files: List[ThreatEntry] = []
+    for t in threats:
+        if allow_admin and IS_MAC and t.threat_type == 'file' and quarantine_needs_admin(t):
+            admin_files.append(t)
+            continue
+        ok, msg = block_threat(t)
+        results.append((t, ok, msg))
+    if admin_files:
+        for t, ok, msg in _quarantine_files_as_admin(admin_files):
+            if ok:
+                t.action, t.action_at, t.action_error = msg, f'{datetime.now():%H:%M}', ''
+            else:
+                t.action_error = msg
+            results.append((t, ok, msg))
+    return results
+
+
+def _block(threat: ThreatEntry, allow_admin: bool) -> Tuple[bool, str]:
     t = threat.threat_type
     if t == 'info':
         return False, 'This is a status warning — there is nothing to quarantine.'
@@ -419,12 +457,68 @@ def block_threat(threat: ThreatEntry) -> Tuple[bool, str]:
         return _disable_task(threat)
     if t == 'service':
         return _disable_service(threat)
+    if allow_admin and IS_MAC and quarantine_needs_admin(threat):
+        return _quarantine_files_as_admin([threat])[0][1:]
     return _quarantine_file(threat)
 
 
 def _denied() -> str:
     return ('Access denied — run ST as Administrator' if IS_WINDOWS
-            else 'Permission denied — run ST with sudo')
+            else 'Permission denied — the file belongs to the system (administrator)')
+
+
+def quarantine_needs_admin(threat: ThreatEntry) -> bool:
+    """macOS / Linux: the file's folder isn't writable by this user, so moving the file out
+    needs the administrator password (e.g. root-owned /opt/metasploit-framework)."""
+    if IS_WINDOWS or threat.threat_type != 'file':
+        return False
+    fpath = threat.file_path or threat.path
+    return os.path.isfile(fpath) and not os.access(os.path.dirname(fpath) or '/',
+                                                    os.W_OK | os.X_OK)
+
+
+def _quarantine_name(fpath: str) -> str:
+    try:
+        with open(fpath, 'rb') as f:
+            h = hashlib.md5(f.read(65536)).hexdigest()[:12]
+    except OSError:
+        h = hashlib.md5(os.urandom(16)).hexdigest()[:12]
+    return f'{datetime.now():%Y%m%d_%H%M%S}_{h}.quarantined'
+
+
+def _move(src: str, dst: str) -> None:
+    """Move a file; never leaves a copy behind when the original can't be removed (what
+    shutil.move did: it copied into quarantine, then failed to delete the original)."""
+    try:
+        os.rename(src, dst)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:          # only "different disk" falls back to copying
+            raise
+        shutil.copy2(src, dst)
+        try:
+            os.unlink(src)
+        except OSError:
+            os.unlink(dst)
+            raise
+
+
+def _record(threat: ThreatEntry, fpath: str, qname: str, st, admin: bool) -> None:
+    manifest = _load_manifest()
+    manifest.append({
+        'quarantine_name': qname,
+        'original_path':   fpath,
+        'original_name':   os.path.basename(fpath),
+        'category':        threat.category,
+        'severity':        threat.severity,
+        'quarantined_at':  datetime.now().isoformat(timespec='seconds'),
+        'mode':            (st.st_mode & 0o7777) if st else 0o644,
+        'uid':             st.st_uid if st else -1,
+        'gid':             st.st_gid if st else -1,
+        'admin':           admin,
+    })
+    _save_manifest(manifest)
+    threat.blocked = True
+    threat.quarantine_name = qname
 
 
 def _quarantine_file(threat: ThreatEntry) -> Tuple[bool, str]:
@@ -432,31 +526,130 @@ def _quarantine_file(threat: ThreatEntry) -> Tuple[bool, str]:
     if not os.path.isfile(fpath):
         return False, f'File not found: {fpath}'
     try:
+        st = os.stat(fpath)
         os.makedirs(QUARANTINE_DIR, exist_ok=True)
-        with open(fpath, 'rb') as f:
-            h = hashlib.md5(f.read(65536)).hexdigest()[:12]
-        qname = f'{datetime.now():%Y%m%d_%H%M%S}_{h}.quarantined'
-        shutil.move(fpath, os.path.join(QUARANTINE_DIR, qname))
+        qname = _quarantine_name(fpath)
+        dest = os.path.join(QUARANTINE_DIR, qname)
+        _move(fpath, dest)
         try:
-            os.chmod(os.path.join(QUARANTINE_DIR, qname), 0o600)   # never executable
+            os.chmod(dest, 0o600)   # never executable
         except OSError:
             pass
-        manifest = _load_manifest()
-        manifest.append({
-            'quarantine_name': qname,
-            'original_path':   fpath,
-            'original_name':   os.path.basename(fpath),
-            'category':        threat.category,
-            'severity':        threat.severity,
-            'quarantined_at':  datetime.now().isoformat(),
-        })
-        _save_manifest(manifest)
-        threat.blocked = True
-        return True, f'Quarantined: {os.path.basename(fpath)}'
+        _record(threat, fpath, qname, st, admin=False)
+        return True, f'Moved to quarantine: {dest}'
     except PermissionError:
         return False, _denied()
     except Exception as exc:
         return False, str(exc)
+
+
+def _quarantine_files_as_admin(threats: List[ThreatEntry]
+                               ) -> List[Tuple[ThreatEntry, bool, str]]:
+    """macOS: move root-owned files into quarantine with one administrator prompt; the moved
+    files then belong to this user (so Restore / Delete work later) and can't run."""
+    from core.mac_admin import CANCELLED, run_as_admin
+    os.makedirs(QUARANTINE_DIR, exist_ok=True)
+    uid, gid = os.getuid(), os.getgid()
+    plan, results = [], []
+    for t in threats:
+        fpath = t.file_path or t.path
+        if not os.path.isfile(fpath):
+            results.append((t, False, f'File not found: {fpath}'))
+            continue
+        try:
+            st = os.stat(fpath)
+        except OSError:
+            st = None
+        qname = _quarantine_name(fpath)
+        plan.append((t, fpath, qname, os.path.join(QUARANTINE_DIR, qname), st))
+    if plan:
+        cmd = ' && '.join(
+            f'/bin/mv -n -- {shlex.quote(src)} {shlex.quote(dst)} && '
+            f'/usr/sbin/chown {uid}:{gid} {shlex.quote(dst)} && /bin/chmod 600 {shlex.quote(dst)}'
+            for _t, src, _q, dst, _st in plan)
+        n = len(plan)
+        ok, err = run_as_admin(cmd, f'ST-SoftwareTool wants to move {n} file'
+                                    f'{"s" if n != 1 else ""} that belong to the system into '
+                                    f'quarantine.')
+        for t, src, qname, dst, st in plan:
+            if os.path.isfile(dst) and not os.path.exists(src):
+                _record(t, src, qname, st, admin=True)
+                results.append((t, True, f'Moved to quarantine (with your administrator '
+                                         f'password): {dst}'))
+            elif err == CANCELLED:
+                results.append((t, False, 'Cancelled — the administrator password is needed '
+                                          'to move this file'))
+            else:
+                results.append((t, False, err or 'The file could not be moved'))
+    return results
+
+
+def list_quarantine() -> list:
+    """What's in quarantine: the manifest entries, newest first, each with 'exists'."""
+    items = []
+    for m in _load_manifest():
+        m = dict(m)
+        m['exists'] = os.path.isfile(os.path.join(QUARANTINE_DIR, m.get('quarantine_name', '')))
+        items.append(m)
+    items.sort(key=lambda m: m.get('quarantined_at', ''), reverse=True)
+    return items
+
+
+def _drop_from_manifest(qname: str) -> None:
+    _save_manifest([m for m in _load_manifest() if m.get('quarantine_name') != qname])
+
+
+def restore_quarantined(qname: str, allow_admin: bool = True) -> Tuple[bool, str]:
+    """Put a quarantined file back where it was, with its original permissions (and, when it
+    belonged to the system, its original owner — macOS asks for the password then)."""
+    entry = next((m for m in _load_manifest() if m.get('quarantine_name') == qname), None)
+    if entry is None:
+        return False, 'This file is no longer in quarantine.'
+    src = os.path.join(QUARANTINE_DIR, qname)
+    dst = entry.get('original_path', '')
+    mode = int(entry.get('mode', 0o644)) & 0o7777
+    if not os.path.isfile(src):
+        _drop_from_manifest(qname)
+        return False, 'The quarantined file is missing.'
+    if not dst or os.path.exists(dst):
+        return False, f'A file already exists at {dst} — restore would overwrite it.'
+    uid, gid = int(entry.get('uid', -1)), int(entry.get('gid', -1))
+    needs_admin = bool(entry.get('admin')) or (
+        not IS_WINDOWS and not os.access(os.path.dirname(dst) or '/', os.W_OK | os.X_OK))
+    if needs_admin and IS_MAC and allow_admin:
+        from core.mac_admin import CANCELLED, run_as_admin
+        q_src, q_dst = shlex.quote(src), shlex.quote(dst)
+        owner = f' && /usr/sbin/chown {uid}:{gid} {q_dst}' if uid >= 0 and gid >= 0 else ''
+        ok, err = run_as_admin(
+            f'/bin/mkdir -p {shlex.quote(os.path.dirname(dst))} && /bin/mv -n -- {q_src} {q_dst}'
+            f'{owner} && /bin/chmod {mode:o} {q_dst}',
+            'ST-SoftwareTool wants to put a file back from quarantine into a system folder.')
+        if not ok:
+            return False, ('Cancelled — the administrator password is needed to put it back'
+                           if err == CANCELLED else err)
+    else:
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            _move(src, dst)
+            os.chmod(dst, mode)
+        except PermissionError:
+            return False, _denied()
+        except Exception as exc:
+            return False, str(exc)
+    _drop_from_manifest(qname)
+    return True, f'Restored to {dst}'
+
+
+def delete_quarantined(qname: str) -> Tuple[bool, str]:
+    """Delete a quarantined file for good."""
+    src = os.path.join(QUARANTINE_DIR, qname)
+    try:
+        if os.path.isfile(src):
+            os.remove(src)
+    except OSError as exc:
+        return False, str(exc)
+    _drop_from_manifest(qname)
+    return True, 'Deleted permanently'
 
 
 def _kill_process(threat: ThreatEntry) -> Tuple[bool, str]:

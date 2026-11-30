@@ -1,6 +1,8 @@
 """Hourly background virus scanner with optional auto-blocking."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from core.av_scanner import AntivirusManager, ThreatEntry
@@ -9,6 +11,7 @@ from core.av_scanner import AntivirusManager, ThreatEntry
 class _ScanWorker(QThread):
     threat_found   = Signal(object)   # ThreatEntry
     threat_blocked = Signal(object)   # ThreatEntry (auto-blocked)
+    results        = Signal(list, str) # every finding (with what was done), "Hourly scan at 14:00"
     finished       = Signal(int, int) # total_threats, auto_blocked
 
     def __init__(self, mgr: AntivirusManager, auto_block: bool, parent=None):
@@ -18,15 +21,17 @@ class _ScanWorker(QThread):
 
     def run(self) -> None:
         threats: list[ThreatEntry] = []
-        blocked = 0
+        label = f'Hourly scan at {datetime.now():%H:%M}'
 
         def on_threat(t: ThreatEntry) -> None:
+            t.found_by = label
             threats.append(t)
             self.threat_found.emit(t)
             # Only auto-block what a detection engine confirmed - never heuristic guesses
             if self._auto_block and t.confirmed and t.blockable:
                 ok, _ = self._mgr.block_threat(t)
                 if ok:
+                    t.auto = True
                     blocked_ref[0] += 1
                     self.threat_blocked.emit(t)
 
@@ -35,6 +40,7 @@ class _ScanWorker(QThread):
             self._mgr.quick_scan(progress_cb=None, threat_cb=on_threat)
         except Exception:
             pass
+        self.results.emit(threats, label)
         self.finished.emit(len(threats), blocked_ref[0])
 
 
@@ -44,6 +50,7 @@ class BackgroundScanner(QObject):
     scan_started   = Signal()
     scan_done      = Signal(int, int)   # total threats, auto-blocked
     threat_blocked = Signal(object)     # ThreatEntry
+    results        = Signal(list, str)  # every finding of the scan, "Hourly scan at 14:00"
 
     _INTERVAL_MS = 60 * 60 * 1000      # 1 hour
 
@@ -70,6 +77,10 @@ class BackgroundScanner(QObject):
     def set_auto_block(self, value: bool) -> None:
         self._auto_block = value
 
+    def set_ignored(self, paths) -> None:
+        """AntiVirus › Ignore Location: folders the hourly scan skips too."""
+        self._mgr.set_ignored(paths)
+
     def trigger_now(self) -> None:
         self._fire()
 
@@ -81,5 +92,6 @@ class BackgroundScanner(QObject):
         self.scan_started.emit()
         self._worker = _ScanWorker(self._mgr, self._auto_block, self)
         self._worker.threat_blocked.connect(self.threat_blocked)
+        self._worker.results.connect(self.results)
         self._worker.finished.connect(self.scan_done)
         self._worker.start()
