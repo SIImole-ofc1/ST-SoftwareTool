@@ -326,6 +326,12 @@ class GUIView(QWidget):
         self._antivirus_view  = AntivirusView(self, settings=self.manager.settings,
                                               save=self._save_settings_quietly)
         self._vpn_view        = VpnView(self)            if (IS_WINDOWS or IS_MAC) else None
+        from ui.automation_view import AutomationView
+        self._automation_view = AutomationView(self, settings=self.manager.settings,
+                                               save=self._save_settings_quietly)
+        from ui.claude_view import ClaudeView
+        self._claude_view = ClaudeView(self, settings=self.manager.settings,
+                                       save=self._save_settings_quietly)
 
         self._build_ui()
         self.refresh()
@@ -362,6 +368,7 @@ class GUIView(QWidget):
                     w.wake_now()
                 w.wait(5000)
         for view in (self._svc_view, self._startup_view, self._antivirus_view, self._vpn_view,
+                     self._automation_view, self._claude_view,
                      self._files_view, getattr(self, '_speed_view', None)):
             if view is not None:
                 view.cleanup()
@@ -390,6 +397,8 @@ class GUIView(QWidget):
         if self._svc_view is not None:
             self._svc_tab_idx = self.tabs.addTab(self._svc_view, "Services")
         self.tabs.addTab(self._tab_settings(),    "Settings")
+        self._automation_tab_idx = self.tabs.addTab(self._automation_view, "Automation")
+        self._claude_tab_idx = self.tabs.addTab(self._claude_view, "Claude")
         if self._dev_settings is not None:
             self._devsettings_tab_idx = self.tabs.addTab(self._dev_settings, "Device Settings")
         if self._startup_view is not None:

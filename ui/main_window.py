@@ -320,6 +320,50 @@ class MainWindow(QMainWindow):
         self._go_gui()
         gui.tabs.setCurrentWidget(view)
 
+    # ── Automation tab: steps that control ST itself ─────────────────────────
+
+    def automation_st_action(self, step: dict):
+        """Do an 'ST-SoftwareTool action' step (ui/automation_view.py). Returns (ok, message)."""
+        action = step.get('action')
+        gui = self.gui
+        if action == 'show_window':
+            self._tray_open()
+            return True, 'ST window shown'
+        if action == 'hide_window':
+            self.enter_background() if self._keeps_running_when_closed() else self.showMinimized()
+            return True, 'ST window hidden'
+        if action == 'terminal':
+            self._tray_open()
+            self._go_terminal()
+            return True, 'Terminal mode'
+        if action == 'gui':
+            self._tray_open()
+            self._go_gui()
+            name = step.get('tab', 'App Manager')
+            for i in range(gui.tabs.count()):
+                if gui.tabs.tabText(i) == name:
+                    gui.tabs.setCurrentIndex(i)
+                    return True, f'Showing {name.replace("  ★", "")}'
+            return False, f'There is no "{name}" tab here'
+        if action == 'quick_scan':
+            av = gui._antivirus_view
+            if av._worker is not None and av._worker.isRunning():
+                return True, 'A scan is already running'
+            av._start_scan('quick')
+            return True, 'Quick scan started'
+        if action in ('vpn_on', 'vpn_off'):
+            vpn = getattr(gui, '_vpn_view', None)
+            if vpn is None:
+                return False, 'The VPN is not available here'
+            want = action == 'vpn_on'
+            if vpn.is_busy():
+                return True, 'The VPN is busy — try again in a moment'
+            if vpn.is_connected() == want:
+                return True, 'The VPN is already ' + ('connected' if want else 'off')
+            vpn.toggle_from_menu_bar()
+            return True, 'Connecting the VPN…' if want else 'Disconnecting the VPN…'
+        return False, f'Unknown ST action: {action}'
+
     # ── temperature warning ───────────────────────────────────────────────────
 
     def _check_temperature(self, details: dict):

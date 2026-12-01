@@ -170,10 +170,44 @@ def _smoke_test(app, window, seconds: float) -> None:
             if not gl_ok or not all(lit.values()):
                 errors.append(f"Terminal backgrounds: Prism / Side rays not drawn (opengl={gl_ok}, {lit})")
 
+    def check_claude():
+        # The Claude tab: the bundled SDK builds the exact request the tab sends (to a closed
+        # local port, so nothing leaves the machine) — a parameter the SDK doesn't know fails
+        # here, not on a user's computer. macOS: the voice helper is inside the app.
+        from core import claude_agent, voice
+        version, sdk = '?', 'failed'
+        try:
+            import anthropic
+            version = getattr(anthropic, '__version__', '?')
+            client = anthropic.Anthropic(api_key='sk-ant-smoke-test', base_url='http://127.0.0.1:9',
+                                         max_retries=0, timeout=5)
+            try:
+                with client.beta.messages.stream(
+                        model=claude_agent.MODEL, max_tokens=16, betas=claude_agent.BETAS,
+                        fallbacks='default', thinking={'type': 'adaptive', 'display': 'updates'},
+                        output_config={'effort': claude_agent.EFFORT},
+                        cache_control={'type': 'ephemeral'},
+                        system=claude_agent.system_prompt(claude_agent.os_name()),
+                        tools=claude_agent.TOOLS,
+                        messages=[{'role': 'user', 'content': 'hi'}]) as stream:
+                    stream.get_final_message()
+                sdk = 'unexpected answer'
+            except anthropic.APIConnectionError:
+                sdk = 'ok'
+        except Exception as exc:
+            sdk = f'failed: {exc!r}'[:300]
+        helper = voice.listen_helper()
+        print(f"SMOKE claude sdk={sdk} anthropic={version} listen_helper={helper}", flush=True)
+        if sdk != 'ok':
+            errors.append(f"Claude tab: the Claude request could not be built ({sdk})")
+        if sys.platform == "darwin" and "__compiled__" in globals() and not helper:
+            errors.append("Claude tab: the voice helper (st_listen) is missing from the app")
+
     def visit_tabs():
         check_glass()
         check_notifications()
         check_terminal_rays()
+        check_claude()
         from PySide6.QtGui import QFontInfo
         from core.osinfo import mac_app_bundle, own_executable
         print(f"SMOKE executable={sys.executable!r} own={own_executable()!r} "

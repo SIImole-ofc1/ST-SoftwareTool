@@ -59,7 +59,7 @@ jobs:
           # PySide6 6.8 LTS: Qt 6.8 still supports macOS 12+, newer Qt needs macOS 14.4+
           # (many Intel Macs can't update past macOS 13).
           # certifi: the app's HTTPS certificates (macOS Python can't use the keychain)
-          python -m pip install "PySide6==6.8.*" psutil certifi nuitka ordered-set zstandard
+          python -m pip install "PySide6==6.8.*" psutil certifi anthropic nuitka ordered-set zstandard
 
       - name: Read app version
         env:
@@ -129,8 +129,11 @@ jobs:
             --macos-app-protected-resource="NSDownloadsFolderUsageDescription:ST-SoftwareTool's File Manager shows and manages your Downloads." \
             --macos-app-protected-resource="NSRemovableVolumesUsageDescription:ST-SoftwareTool's File Manager shows the files on USB drives and memory cards." \
             --macos-app-protected-resource="NSNetworkVolumesUsageDescription:ST-SoftwareTool's File Manager shows the files on network drives." \
+            --macos-app-protected-resource="NSMicrophoneUsageDescription:ST-SoftwareTool listens when you press the microphone button in the Claude tab, so you can talk to Claude." \
+            --macos-app-protected-resource="NSSpeechRecognitionUsageDescription:ST-SoftwareTool turns what you say in the Claude tab into text for Claude (on this Mac when possible)." \
             --include-data-files=build/pack/app.pack=assets/app.pack \
             --include-package-data=certifi \
+            --include-package=anthropic \
             --include-data-files=build/tools/yt-dlp_macos=tools/yt-dlp_macos \
             --output-dir=build/nuitka \
             --output-filename=ST-SoftwareTool \
@@ -144,6 +147,18 @@ jobs:
           mkdir -p build/ST-SoftwareTool.app/Contents/MacOS/core
           cp -R build/tor_bundle build/ST-SoftwareTool.app/Contents/MacOS/core/tor_bundle
           ls -la build/ST-SoftwareTool.app/Contents/MacOS | head -20
+
+      - name: Voice helper (Claude tab)
+        # core/voice.py runs it to turn speech into text (Apple's speech recognition)
+        run: |
+          bash packaging/macos/listen/build.sh build/tools/st_listen
+          mkdir -p build/ST-SoftwareTool.app/Contents/MacOS/tools
+          cp build/tools/st_listen build/ST-SoftwareTool.app/Contents/MacOS/tools/
+          lipo -archs build/ST-SoftwareTool.app/Contents/MacOS/tools/st_listen
+          build/ST-SoftwareTool.app/Contents/MacOS/tools/st_listen --version
+          for key in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
+            /usr/libexec/PlistBuddy -c "Print :$key" build/ST-SoftwareTool.app/Contents/Info.plist
+          done
 
       - name: Now Playing helper (Music & Audio widget)
         # core/media.py loads it into /usr/bin/perl to read and control macOS's Now Playing
