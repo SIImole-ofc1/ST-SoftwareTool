@@ -79,7 +79,6 @@ if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: packing the app's pictures failed"
     --include-data-files=build/pack/app.pack=assets/app.pack `
     --include-data-dir=core/tor_bundle=core/tor_bundle `
     --include-data-dir=tools=tools `
-    --include-package=anthropic `
     --output-dir=dist_nuitka `
     --output-filename=ST.exe `
     --assume-yes-for-downloads `

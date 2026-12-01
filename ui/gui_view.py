@@ -1,5 +1,6 @@
 import os
 import sys
+import subprocess
 import threading
 try:
     import winreg
@@ -329,9 +330,7 @@ class GUIView(QWidget):
         from ui.automation_view import AutomationView
         self._automation_view = AutomationView(self, settings=self.manager.settings,
                                                save=self._save_settings_quietly)
-        from ui.claude_view import ClaudeView
-        self._claude_view = ClaudeView(self, settings=self.manager.settings,
-                                       save=self._save_settings_quietly)
+        self._forget_claude()
 
         self._build_ui()
         self.refresh()
@@ -368,7 +367,7 @@ class GUIView(QWidget):
                     w.wake_now()
                 w.wait(5000)
         for view in (self._svc_view, self._startup_view, self._antivirus_view, self._vpn_view,
-                     self._automation_view, self._claude_view,
+                     self._automation_view,
                      self._files_view, getattr(self, '_speed_view', None)):
             if view is not None:
                 view.cleanup()
@@ -398,7 +397,6 @@ class GUIView(QWidget):
             self._svc_tab_idx = self.tabs.addTab(self._svc_view, "Services")
         self.tabs.addTab(self._tab_settings(),    "Settings")
         self._automation_tab_idx = self.tabs.addTab(self._automation_view, "Automation")
-        self._claude_tab_idx = self.tabs.addTab(self._claude_view, "Claude")
         if self._dev_settings is not None:
             self._devsettings_tab_idx = self.tabs.addTab(self._dev_settings, "Device Settings")
         if self._startup_view is not None:
@@ -1942,6 +1940,24 @@ class GUIView(QWidget):
     def _reset_widget_glass(self):
         self.sl_widget_gloss.setValue(glass.WIDGET_DEFAULT_GLOSS)
         self.sl_widget_blur.setValue(glass.WIDGET_DEFAULT_BLUR)
+        self._save_settings_quietly()
+
+    def _forget_claude(self):
+        """Claude was removed from ST (v1.20.29). Once: delete the Anthropic API key it saved
+        (Keychain on macOS, encrypted in the settings on Windows) and its settings."""
+        s = self.manager.settings
+        if s.get('removed_claude'):
+            return
+        for key in [k for k in s if k.startswith('claude_') or k == 'secret_anthropic_api_key']:
+            s.pop(key, None)
+        s['removed_claude'] = True
+        if IS_MAC:
+            try:
+                subprocess.Popen(['/usr/bin/security', 'delete-generic-password',
+                                  '-s', 'ST-SoftwareTool', '-a', 'anthropic_api_key'],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
         self._save_settings_quietly()
 
     def _save_settings_quietly(self):
