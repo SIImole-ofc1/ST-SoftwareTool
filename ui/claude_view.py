@@ -88,9 +88,11 @@ class _KeyDialog(QDialog):
         lay = QVBoxLayout(self)
         info = QLabel(
             'Paste your Anthropic API key. Create one at '
-            '<a href="https://console.anthropic.com/settings/keys">console.anthropic.com</a> '
-            '(Claude is billed to your Anthropic account by use). The key stays on this '
-            'computer — ' + ('in your Keychain.' if IS_MAC else 'encrypted for your Windows user.'))
+            '<a href="https://console.anthropic.com/settings/keys">console.anthropic.com</a>; '
+            'your account needs API credits (Plans &amp; Billing). Claude Max, Ultra and Team plans '
+            'include monthly API credits — claim them in Claude.ai › Settings › Billing first. '
+            'Claude Pro and Free plans don\'t include them.<br><br>The key stays on this computer '
+            '— ' + ('in your Keychain.' if IS_MAC else 'encrypted for your Windows user.'))
         info.setWordWrap(True)
         info.setOpenExternalLinks(True)
         lay.addWidget(info)
@@ -164,8 +166,10 @@ class ClaudeView(QWidget):
             'Talk to Claude — type or use your voice — and let it work on this computer for you: '
             'open apps and websites, find things on screen, click and type, run your '
             'automations. Before anything risky (clicking, typing, commands, closing apps) it '
-            'asks you first.<br><br>You need your own Anthropic API key; Claude is billed to your '
-            'Anthropic account by use.')
+            'asks you first.<br><br>Everyone uses their own Anthropic API key and pays for their own '
+            'use. <b>Claude Max, Ultra or Team?</b> Your plan includes monthly API credits — claim '
+            'them in Claude.ai › Settings › Billing. <b>Claude Pro or Free?</b> Those plans only '
+            'work in Anthropic\'s own apps, so add API credits at console.anthropic.com.')
         text.setWordWrap(True)
         text.setAlignment(Qt.AlignCenter)
         text.setFixedWidth(600)                 # a fixed width, and the height it needs there

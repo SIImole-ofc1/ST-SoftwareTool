@@ -89,6 +89,29 @@ def system_prompt(os_name: str) -> str:
     )
 
 
+NO_CREDITS = ('Your Anthropic account has no API credits, so Claude cannot answer yet. Add '
+              'credits at console.anthropic.com › Plans & Billing. (A Claude.ai subscription '
+              'does not pay for apps like ST; Claude Max, Ultra and Team plans include monthly '
+              'API credits you can claim in Claude.ai › Settings › Billing.)')
+
+
+def api_error_text(exc) -> str:
+    """A refused request, in words: the API's own message instead of the raw error dump."""
+    body = getattr(exc, 'body', None)
+    message = ''
+    if isinstance(body, dict):
+        err = body.get('error') if isinstance(body.get('error'), dict) else body
+        message = str(err.get('message', '')) if isinstance(err, dict) else ''
+    if not message:
+        message = str(getattr(exc, 'message', '') or exc)
+    if 'credit balance' in message.lower():
+        return NO_CREDITS
+    status = getattr(exc, 'status_code', '')
+    if status == 529 or 'overloaded' in message.lower():
+        return 'Claude is very busy right now — please try again in a minute.'
+    return f'Claude could not answer ({status}): {message}'
+
+
 def needs_approval(mode: str, name: str) -> bool:
     if mode == ASK_NONE:
         return False
@@ -209,8 +232,7 @@ class ClaudeAgent:
                 self._drop_last_user()
                 return ''
             except anthropic.APIStatusError as exc:
-                self.host.emit_event('error', f'Claude could not answer ({exc.status_code}): '
-                                         f'{getattr(exc, "message", exc)}')
+                self.host.emit_event('error', api_error_text(exc))
                 self._drop_last_user()
                 return ''
             if response is None:               # stopped while it was writing
