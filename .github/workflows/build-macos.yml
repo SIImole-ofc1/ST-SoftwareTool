@@ -130,7 +130,6 @@ jobs:
             --macos-app-protected-resource="NSRemovableVolumesUsageDescription:ST-SoftwareTool's File Manager shows the files on USB drives and memory cards." \
             --macos-app-protected-resource="NSNetworkVolumesUsageDescription:ST-SoftwareTool's File Manager shows the files on network drives." \
             --macos-app-protected-resource="NSMicrophoneUsageDescription:ST-SoftwareTool listens when you press the microphone button in the Claude tab, so you can talk to Claude." \
-            --macos-app-protected-resource="NSSpeechRecognitionUsageDescription:ST-SoftwareTool turns what you say in the Claude tab into text for Claude (on this Mac when possible)." \
             --include-data-files=build/pack/app.pack=assets/app.pack \
             --include-package-data=certifi \
             --include-package=anthropic \
@@ -156,6 +155,11 @@ jobs:
           cp build/tools/st_listen build/ST-SoftwareTool.app/Contents/MacOS/tools/
           lipo -archs build/ST-SoftwareTool.app/Contents/MacOS/tools/st_listen
           build/ST-SoftwareTool.app/Contents/MacOS/tools/st_listen --version
+          # Nuitka only writes the usage descriptions it knows; Speech Recognition is added here
+          # (before signing) — without it macOS stops the helper when it asks for permission
+          plist=build/ST-SoftwareTool.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Delete :NSSpeechRecognitionUsageDescription" "$plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string 'ST-SoftwareTool turns what you say in the Claude tab into text for Claude, on this Mac when possible.'" "$plist"
           for key in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
             /usr/libexec/PlistBuddy -c "Print :$key" build/ST-SoftwareTool.app/Contents/Info.plist
           done
