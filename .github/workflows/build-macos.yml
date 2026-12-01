@@ -306,6 +306,18 @@ jobs:
             "ST-SoftwareTool" "build/$DMG_NAME"
           hdiutil verify "build/$DMG_NAME"
           ls -lh "build/$DMG_NAME"
+          # the app users copy out of the .dmg must pass the strict signature check too
+          # (no Finder info or other extra data on the bundle), also once copied with ditto
+          # the way the in-app updater does it
+          mnt=$(mktemp -d /tmp/st-dmgcheck.XXXXXX)
+          hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "build/$DMG_NAME"
+          codesign --verify --deep --strict --verbose=2 "$mnt/ST-SoftwareTool.app"
+          xattr -l "$mnt/ST-SoftwareTool.app"
+          rm -rf /tmp/st-dmgcheck-copy.app
+          ditto "$mnt/ST-SoftwareTool.app" /tmp/st-dmgcheck-copy.app
+          codesign --verify --deep --strict --verbose=2 /tmp/st-dmgcheck-copy.app
+          rm -rf /tmp/st-dmgcheck-copy.app
+          hdiutil detach "$mnt" || hdiutil detach -force "$mnt"
 
       - name: Terminal shell, then Settings › Delete ST-SoftwareTool (on a copy)
         # Runs after the .dmg is built, on a copy, so the shipped app is untouched

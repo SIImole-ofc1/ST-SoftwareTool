@@ -424,37 +424,69 @@ def _download_and_install(parent, remote_ver: str, asset: _Asset) -> None:
     QTimer.singleShot(250, _poll)
 
 
-# macOS: wait for the app to quit, replace the .app bundle from the disk image, reopen it.
-# If the bundle can't be replaced (no write access), open the disk image for a manual install.
+# macOS: wait for the app to quit, copy the new .app from the disk image NEXT TO the installed
+# one, check that the copy is complete (its code signature seals every file), then swap the two
+# with renames. The installed app is never half-replaced: if the copy fails or the script is
+# stopped part-way, the old app is still there under its own name and still opens. If the app
+# can't be replaced (no write access, bad copy), the disk image opens for a manual install.
+# Everything the script does is logged to ~/Library/Logs/ST-SoftwareTool/update.log.
 _MAC_INSTALL_SCRIPT = r"""#!/bin/sh
-PID="$1"; DMG="$2"; DEST="$3"
+PID="$1"; DMG="$2"; DEST="$3"; LOG="$4"
+trap '' HUP INT TERM
+[ -n "$LOG" ] && exec >>"$LOG" 2>&1
+echo "== $(date '+%Y-%m-%d %H:%M:%S') updating '$DEST' from '$DMG'"
 while kill -0 "$PID" 2>/dev/null; do sleep 0.5; done
+NEW="$DEST.new"; OLD="$DEST.old"
+OK=0
 MNT=$(mktemp -d /tmp/st-update.XXXXXX)
-if ! hdiutil attach -nobrowse -noverify -noautoopen -mountpoint "$MNT" "$DMG"; then
+if [ -z "$MNT" ] || ! hdiutil attach -nobrowse -noverify -noautoopen -mountpoint "$MNT" "$DMG"; then
+    echo "could not open the disk image"
+    [ -n "$MNT" ] && rmdir "$MNT" 2>/dev/null
     open "$DMG"; exit 1
 fi
 APP=$(ls -d "$MNT"/*.app 2>/dev/null | head -n 1)
-OK=0
-if [ -n "$APP" ] && [ -n "$DEST" ]; then
-    rm -rf "$DEST.old"
-    if mv "$DEST" "$DEST.old" 2>/dev/null; then
-        if ditto "$APP" "$DEST"; then
-            rm -rf "$DEST.old"; OK=1
-        else
-            rm -rf "$DEST"; mv "$DEST.old" "$DEST"
+if [ -n "$APP" ] && [ -n "$DEST" ] && [ -d "$DEST" ]; then
+    rm -rf "$NEW" "$OLD"
+    if ! ditto "$APP" "$NEW"; then
+        echo "copy failed"
+    elif ! codesign --verify --deep "$NEW"; then
+        echo "the copy is incomplete or damaged"
+    else
+        # only these two: some files in the app keep their code signature in other attributes
+        xattr -dr com.apple.quarantine "$NEW" 2>/dev/null
+        xattr -d com.apple.FinderInfo "$NEW" 2>/dev/null
+        if mv "$DEST" "$OLD"; then
+            if mv "$NEW" "$DEST"; then
+                OK=1
+            else
+                mv "$OLD" "$DEST"
+            fi
         fi
     fi
+    if [ "$OK" = 1 ]; then rm -rf "$OLD"; else rm -rf "$NEW"; fi
+else
+    echo "nothing to update: app='$APP'"
 fi
-hdiutil detach "$MNT" -quiet
+hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet
 rmdir "$MNT" 2>/dev/null
 if [ "$OK" = 1 ]; then
-    xattr -dr com.apple.quarantine "$DEST" 2>/dev/null
+    echo "updated"
     rm -f "$DMG"
     open "$DEST"
 else
+    echo "not updated; opening the disk image"
     open "$DMG"
 fi
 """
+
+
+def _mac_update_log() -> str:
+    folder = os.path.expanduser("~/Library/Logs/ST-SoftwareTool")
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        return ""
+    return os.path.join(folder, "update.log")
 
 
 def _launch_installer(path: str) -> bool:
@@ -471,7 +503,8 @@ def _launch_mac_installer(dmg: str) -> bool:
         with open(script, "w") as f:
             f.write(_MAC_INSTALL_SCRIPT)
         os.chmod(script, 0o755)
-        subprocess.Popen(["/bin/sh", script, str(os.getpid()), dmg, mac_app_bundle() or ""],
+        subprocess.Popen(["/bin/sh", script, str(os.getpid()), dmg, mac_app_bundle() or "",
+                          _mac_update_log()],
                          start_new_session=True, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
         return True

@@ -14,7 +14,8 @@ format = "UDZO"
 filesystem = "HFS+"
 files = [application]
 symlinks = {"Applications": "/Applications"}
-hide_extensions = [appname]                        # label reads "ST-SoftwareTool", not ".app"
+# No hide_extensions: it stamps Finder info onto the app bundle, which breaks strict code
+# signature checks once the app is copied out of the disk image (Finder hides ".app" anyway).
 
 icon = defines.get("icon")                         # noqa: F821  volume icon in Finder / Desktop
 background = defines["background"]                 # noqa: F821  1x + 2x combined TIFF
