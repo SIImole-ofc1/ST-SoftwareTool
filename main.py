@@ -170,10 +170,42 @@ def _smoke_test(app, window, seconds: float) -> None:
             if not gl_ok or not all(lit.values()):
                 errors.append(f"Terminal backgrounds: Prism / Side rays not drawn (opengl={gl_ok}, {lit})")
 
+    def check_v1_23():
+        # Every clock look draws; Settings has its sections and its search finds things
+        from ui.desktop_widgets import ClockWidget
+        bad = []
+        for key, _label in ClockWidget.LOOKS:
+            try:
+                c = ClockWidget()
+                c.configure(key, True, True, tz_id='Asia/Tokyo')
+                if c.grab().isNull():
+                    bad.append(key)
+                c.deleteLater()
+            except Exception as exc:
+                bad.append(f"{key}: {exc!r}")
+        gui = window.gui
+        sections = [gui._settings_nav.item(i).text() for i in range(gui._settings_nav.count())]
+        gui._settings_search.setText("clock")
+        app.processEvents()
+        found = [gui._settings_nav.item(i).text() for i in range(gui._settings_nav.count())
+                 if not gui._settings_nav.item(i).isHidden()]
+        gui._settings_search.setText("")
+        print(f"SMOKE clock looks={len(ClockWidget.LOOKS)} failed={bad} settings_sections={len(sections)} "
+              f"search_clock={found}", flush=True)
+        if bad:
+            errors.append(f"Clock looks failed to draw: {bad}")
+        if len(sections) < 6 or not found or not any('Widget' in f for f in found):
+            errors.append(f"Settings sections / search not right: {sections} {found}")
+        if sys.platform == "win32" and window.manager.settings.get("theme") == "glass":
+            print(f"SMOKE windows glass painted={window._win_glass}", flush=True)
+            if not window._win_glass:
+                errors.append("Windows Glass theme: the frosted backdrop is not painted")
+
     def visit_tabs():
         check_glass()
         check_notifications()
         check_terminal_rays()
+        check_v1_23()
         from PySide6.QtGui import QFontInfo
         from core.osinfo import mac_app_bundle, own_executable
         print(f"SMOKE executable={sys.executable!r} own={own_executable()!r} "
@@ -398,6 +430,7 @@ def _smoke_test(app, window, seconds: float) -> None:
     # the app's own window — and the Music & Audio helper (Windows' media controls + volume)
     def check_widgets_windows():
         import ctypes
+        import time
         from PySide6.QtGui import QGuiApplication
         from core import media, media_win
         from ui.desktop_widgets import KINDS
@@ -449,6 +482,27 @@ def _smoke_test(app, window, seconds: float) -> None:
             errors.append("Music & Audio: the Windows media helper did not start")
         for kind in KINDS:
             window._set_widget(kind, False)
+        # Automation › Run with shortcut: a system-wide shortcut fires when its keys are pressed
+        from core.hotkeys import HotkeyManager
+        from core import automation as auto
+        fired = []
+        hk = HotkeyManager()
+        hk.pressed.connect(fired.append)
+        problems = hk.set({'smoke': 'ctrl+alt+shift+f9'})
+        auto._keys('ctrl+alt+shift+f9')
+        t0 = time.monotonic()
+        while not fired and time.monotonic() - t0 < 3:
+            app.processEvents()
+            time.sleep(0.02)
+        hk.clear()
+        print(f"SMOKE windows hotkey registered={not problems} fired={fired == ['smoke']} "
+              f"problems={problems}", flush=True)
+        if problems:
+            errors.append(f"Automation shortcut could not be registered on Windows ({problems})")
+        elif fired != ['smoke']:
+            # the build machine may not route simulated key presses to hot keys: report only
+            print("SMOKE windows hotkey note: registered, but the simulated key press did not "
+                  "reach it on this machine", flush=True)
 
     # The menu-bar popup: open it as a click on the ST logo would, and screenshot it
     def check_popup():

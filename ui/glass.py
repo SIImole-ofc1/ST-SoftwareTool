@@ -1,5 +1,5 @@
 """
-macOS Glass theme — a frosted, glossy look made for Mac users.
+Glass theme — a frosted, glossy look (macOS and Windows).
 
 Two parts:
 
@@ -13,8 +13,9 @@ Two parts:
     - blur  (0–100): how strongly the desktop behind the window is frosted —
       0 is clear (tinted) glass, 100 is fully frosted.
 
-On Windows and Linux there is no native blur behind the window, so the theme
-draws the same glossy panels over a solid gradient backdrop instead.
+On Windows there is no native blur behind an ordinary window, so ST paints the frosted
+backdrop itself — the desktop wallpaper, blurred, like Windows 11's Mica (ui/win_glass.py) —
+under the same tint and glossy panels. Elsewhere the panels sit on a solid gradient.
 """
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ from core import mac_appkit
 IS_MAC = sys.platform == "darwin"
 
 THEME_KEY     = "glass"
-DEFAULT_GLOSS = 60          # app window (macOS Glass theme)
+DEFAULT_GLOSS = 60          # app window (Glass theme)
 DEFAULT_BLUR  = 70
 WIDGET_DEFAULT_GLOSS = 55   # desktop Performance widget
 WIDGET_DEFAULT_BLUR  = 80
@@ -64,7 +65,9 @@ def is_dark() -> bool:
 # ── native blur (macOS) ──────────────────────────────────────────────────────
 
 def native_blur_supported() -> bool:
-    return mac_appkit.blur_supported()
+    # a real macOS window only (not the off-screen platform of tests, where the native
+    # view calls have no NSView to work on and would crash)
+    return mac_appkit.blur_supported() and QGuiApplication.platformName() == "cocoa"
 
 
 def system_accent(dark: bool) -> str:
@@ -73,7 +76,7 @@ def system_accent(dark: bool) -> str:
 
 
 class MacBackdrop:
-    """Frosted glass behind the main window (the macOS Glass theme)."""
+    """Frosted glass behind the main window (the Glass theme on macOS)."""
 
     def __init__(self, widget):
         self._widget = widget
@@ -92,9 +95,9 @@ class MacBackdrop:
         if not enabled:
             self._blur.update(False, transparent_titlebar=False)
             return False
-        if not self._blur.attach(int(self._widget.winId())):
+        if not native_blur_supported() or not self._blur.attach(int(self._widget.winId())):
             return False
-        return self._blur.update(True, blur_alpha(blur), dark, transparent_titlebar=True)
+        return self._blur.update(True, NATIVE_BLUR_ALPHA, dark, transparent_titlebar=True)
 
 
 def rounded_mask_png(radius: float, scale: float = 2.0, margin: float = 0.0) -> bytes:
@@ -161,20 +164,34 @@ def palette(dark: bool, accent: str) -> dict:
     }
 
 
+# The native blur view must stay fully opaque: on current macOS an NSVisualEffectView with an
+# alpha below 1 stops blurring altogether, and the sharp desktop showed through the "frosted"
+# window. So the Blur slider sets how milky the frosted tint over the (always full) blur is:
+# 0 = clear glass (the desktop's colours come through), 100 = fully frosted (milky).
+NATIVE_BLUR_ALPHA = 1.0
+
+
 def blur_alpha(blur: int) -> float:
-    """Opacity of the native blur view for a 0–100 blur setting. Eased, because
-    even a little sharp desktop showing through is very noticeable — this keeps
-    the slider feeling even across its whole range."""
-    b = max(0.0, min(1.0, blur / 100.0))
-    return 1.0 - (1.0 - b) ** 2
+    """Opacity of the native blur view: always fully opaque (see above)."""
+    return NATIVE_BLUR_ALPHA
+
+
+def frost(blur: int) -> float:
+    """0–1 from the Blur slider (0–100)."""
+    return max(0.0, min(1.0, blur / 100.0))
 
 
 def window_tint_alpha(blur: int, native: bool) -> float:
-    """How opaque the window tint is. Less blur → more tint, so text stays readable
-    even when the desktop shows through sharply."""
+    """How opaque the window's tint over the blurred desktop is: clear glass → thin tint,
+    fully frosted → milky."""
     if not native:
         return 1.0
-    return 0.36 + 0.46 * (1.0 - blur_alpha(blur))
+    return 0.22 + 0.48 * frost(blur)
+
+
+def widget_tint_alpha(blur: int) -> float:
+    """The desktop widgets' tint over their blur (same idea as the window's)."""
+    return 0.20 + 0.52 * frost(blur)
 
 
 # ── stylesheet ───────────────────────────────────────────────────────────────
@@ -195,8 +212,24 @@ def _gloss_gradient(base_rgba: tuple, g: float, light: str, strength: float = 1.
             f"stop:0.5 {low}, stop:1 {bot})")
 
 
+def window_tint(gloss: int, blur: int, dark: bool | None = None) -> tuple:
+    """(top, bottom) QColors of the window's tint over a frosted backdrop (Windows paints it
+    itself, under a transparent window background)."""
+    from PySide6.QtGui import QColor
+    dark = is_dark() if dark is None else dark
+    p = palette(dark, system_accent(dark))
+    g = max(0, min(100, gloss)) / 100.0
+    a = round(255 * window_tint_alpha(blur, True))
+    top, bot = QColor(_mix(p["base"], p["base_hi"], 0.4 + 0.6 * g)), QColor(p["base"])
+    top.setAlpha(a)
+    bot.setAlpha(a)
+    return top, bot
+
+
 def build_qss(gloss: int, blur: int, native: bool, dark: bool | None = None,
-              accent: str | None = None) -> str:
+              accent: str | None = None, painted_backdrop: bool = False) -> str:
+    """painted_backdrop: the window paints its own frosted backdrop and tint (Windows), so
+    its stylesheet background stays transparent."""
     dark = is_dark() if dark is None else dark
     p = palette(dark, accent or system_accent(dark))
     g = max(0, min(100, gloss)) / 100.0
@@ -206,6 +239,8 @@ def build_qss(gloss: int, blur: int, native: bool, dark: bool | None = None,
     win_top = _rgba(_mix(p["base"], p["base_hi"], 0.4 + 0.6 * g), tint)
     win_bot = _rgba(p["base"], tint)
     window_bg = f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {win_top}, stop:1 {win_bot})"
+    if painted_backdrop:
+        window_bg = "transparent"
 
     panel      = _rgba(L, p["panel"])
     panel_hi   = _rgba(L, p["panel"] + (0.05 if dark else 0.15) * g)

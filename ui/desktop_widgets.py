@@ -275,9 +275,14 @@ class DesktopWidget(QWidget):
 
     def _refresh_tint(self) -> None:
         from ui import glass
-        self._tint = (0.28 + 0.58 * (1.0 - glass.blur_alpha(self._blur))
-                      if self.backdrop.attached else 218 / 255)
+        self._tint = (glass.widget_tint_alpha(self._blur)
+                      if self.backdrop.attached or IS_WINDOWS else 218 / 255)
         self.update()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        if IS_WINDOWS:
+            self.update()                  # Windows glass: the wallpaper behind it changed
 
     # painting ----------------------------------------------------------------
 
@@ -306,6 +311,15 @@ class DesktopWidget(QWidget):
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.fillPath(shape, QColor(0, 0, 0, 0))            # the blur shows through the card
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        if IS_WINDOWS:
+            # Windows glass: the desktop wallpaper behind the card, frosted (ui/win_glass.py)
+            from ui import glass, win_glass
+            p.save()
+            p.setClipPath(shape)
+            target = card.adjusted(-1, -1, 1, 1)
+            win_glass.paint(p, QRect(self.mapToGlobal(target.topLeft().toPoint()), target.size().toSize()),
+                            target, 0.35 + 0.65 * glass.frost(self._blur))
+            p.restore()
         p.fillPath(shape, bg)
         g = self._gloss
         if g:
@@ -527,6 +541,11 @@ class ClockWidget(DesktopWidget):
     size_class = 'small'
     FACES = (('ticks', 'Classic ticks'), ('numbers', 'Numbers 12 · 3 · 6 · 9'),
              ('all', 'All 12 numbers'), ('minimal', 'Minimal'))
+    # how the clock looks (Settings › Widgets › Clock widget › Look)
+    LOOKS = (('digital', 'Digital'), ('bold', 'Bold ring'), ('flip', 'Flip'), ('neon', 'Neon'),
+             ('lcd', 'Retro LCD'), ('minimal', 'Minimal'), ('words', 'In words'),
+             ('dots', 'Dots'), ('analog', 'Analog'))
+    _TICKING = ('analog', 'bold', 'lcd')             # redraw every second (moving parts)
 
     def __init__(self, style: str = 'digital', seconds: bool = False, h24: bool = True):
         super().__init__()
@@ -560,7 +579,7 @@ class ClockWidget(DesktopWidget):
         return tz_id.rsplit('/', 1)[-1].replace('_', ' ') if tz_id else ''
 
     def _arm(self) -> None:
-        self._timer.start(1000 if (self.seconds or self.clock_style == 'analog') else 5000)
+        self._timer.start(1000 if (self.seconds or self.clock_style in self._TICKING) else 5000)
 
     def _now(self) -> tuple:
         """(the time shown, its hours ahead of / behind this computer)."""
@@ -589,6 +608,12 @@ class ClockWidget(DesktopWidget):
         now, diff = self._now()
         if self.clock_style == 'analog':
             self._paint_analog(p, card, dark, c, now, diff)
+            return
+        look = {'bold': self._paint_bold, 'flip': self._paint_flip, 'neon': self._paint_neon,
+                'lcd': self._paint_lcd, 'minimal': self._paint_minimal,
+                'words': self._paint_words, 'dots': self._paint_dots}.get(self.clock_style)
+        if look is not None:
+            look(p, card, dark, c, now, diff)
             return
         fmt = ('%H:%M' if self.h24 else '%I:%M').lstrip()
         text = now.strftime(fmt)
@@ -699,6 +724,298 @@ class ClockWidget(DesktopWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(second_color if self.seconds else c['text'])
         p.drawEllipse(center, 4, 4)
+
+
+# ── the clock's looks ────────────────────────────────────────────────────────
+
+def _hhmm(widget, now) -> tuple:
+    """('20', '48') or ('8', '48') for the 12-hour clock."""
+    h = now.hour if widget.h24 else (now.hour % 12 or 12)
+    return (f'{h:02d}' if widget.h24 else str(h)), f'{now.minute:02d}'
+
+
+def _label_top(widget, now) -> str:
+    if widget.tz_id:
+        return widget.city.upper()
+    return now.strftime('%a').upper() if widget.show_weekday else ''
+
+
+def _label_bottom(widget, now, diff) -> str:
+    parts = []
+    if widget.show_date:
+        parts.append(now.strftime('%d %b').lstrip('0'))
+    if not widget.h24:
+        parts.append(now.strftime('%p'))
+    if widget.tz_id:
+        parts.append(widget._offset_text(diff))
+    return ' · '.join(parts)
+
+
+def _fit_font(widget, p, text: str, width: float, start: float, weight, family: str = '') -> QFont:
+    size = start
+    while size > 10:
+        f = widget._f(size, weight)
+        if family:
+            f.setFamily(family)
+        p.setFont(f)
+        if p.fontMetrics().horizontalAdvance(text) <= width:
+            return f
+        size -= 1.5
+    return p.font()
+
+
+def _paint_bold(self, p, card, dark, c, now, diff) -> None:
+    """Big condensed digits inside a ring of minute ticks; with seconds on, the current
+    second's tick lights up (like the bold clock on Apple's desktop)."""
+    ring = card.adjusted(9, 9, -9, -9)
+    # 60 ticks along the card's border, starting at the top centre
+    cx, cy = card.center().x(), card.center().y()
+    for i in range(60):
+        a = math.radians(i * 6)
+        dx, dy = math.sin(a), -math.cos(a)
+        # the point where a ray from the centre meets the (rounded) square border
+        t = min(ring.width() / 2 / max(1e-6, abs(dx)), ring.height() / 2 / max(1e-6, abs(dy)))
+        outer = QPointF(cx + dx * t, cy + dy * t)
+        inner = QPointF(cx + dx * (t - (9 if i % 5 == 0 else 5)), cy + dy * (t - (9 if i % 5 == 0 else 5)))
+        lit = self.seconds and i == now.second
+        p.setPen(QPen(c['accent'] if lit else (c['text'] if i % 5 == 0 else c['sub']),
+                      2.4 if (i % 5 == 0 or lit) else 1.2, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(inner, outer)
+    h, m = _hhmm(self, now)
+    text = f'{h}:{m}'
+    top = _label_top(self, now)
+    if top:
+        p.setPen(c['accent'] if self.tz_id else c['sub'])
+        p.setFont(self._f(10, QFont.Bold))
+        p.drawText(QRectF(card.left(), card.top() + 24, card.width(), 16), Qt.AlignCenter, top)
+    p.setPen(c['text'])
+    _fit_font(self, p, text, card.width() - 44, 50, QFont.Black)
+    p.drawText(QRectF(card.left(), card.top() + 36, card.width(), card.height() - 60), Qt.AlignCenter, text)
+    bottom = _label_bottom(self, now, diff)
+    if bottom:
+        p.setPen(c['sub'])
+        p.setFont(self._f(9.5, QFont.DemiBold))
+        p.drawText(QRectF(card.left() + 20, card.bottom() - 38, card.width() - 40, 14), Qt.AlignCenter, bottom)
+
+
+def _paint_flip(self, p, card, dark, c, now, diff) -> None:
+    """Two flip cards — hours and minutes — split across the middle."""
+    h, m = _hhmm(self, now)
+    gap, top_y = 8, card.top() + 34
+    w = (card.width() - 28 - gap) / 2
+    hgt = card.height() - 74
+    tile_bg = QColor(28, 28, 32) if dark else QColor(44, 44, 50)
+    for i, digits in enumerate((h, m)):
+        r = QRectF(card.left() + 14 + i * (w + gap), top_y, w, hgt)
+        grad = QLinearGradient(r.topLeft(), r.bottomLeft())
+        grad.setColorAt(0, tile_bg.lighter(135))
+        grad.setColorAt(0.5, tile_bg.lighter(115))
+        grad.setColorAt(0.501, tile_bg)
+        grad.setColorAt(1, tile_bg.darker(115))
+        p.setPen(Qt.NoPen)
+        p.setBrush(grad)
+        p.drawRoundedRect(r, 8, 8)
+        p.setPen(QColor(255, 255, 255) if self.time_color is None else c['text'])
+        _fit_font(self, p, digits, w - 8, 40, QFont.Bold)
+        p.drawText(r, Qt.AlignCenter, digits)
+        p.setPen(QPen(QColor(0, 0, 0, 150), 1.6))       # the split
+        p.drawLine(QPointF(r.left(), r.center().y()), QPointF(r.right(), r.center().y()))
+        for side in (r.left(), r.right()):              # hinges
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 110))
+            p.drawRoundedRect(QRectF(side - 1.5, r.center().y() - 5, 3, 10), 1.5, 1.5)
+    top = _label_top(self, now)
+    if top:
+        p.setPen(c['accent'] if self.tz_id else c['sub'])
+        p.setFont(self._f(10, QFont.Bold))
+        p.drawText(QRectF(card.left() + 14, card.top() + 12, card.width() - 28, 16), Qt.AlignLeft | Qt.AlignVCenter, top)
+    bottom = ' · '.join(x for x in (_label_bottom(self, now, diff), f'{now:%S}s' if self.seconds else '') if x)
+    if bottom:
+        p.setPen(c['accent'])
+        p.setFont(self._f(10, QFont.DemiBold))
+        p.drawText(QRectF(card.left() + 14, card.bottom() - 30, card.width() - 28, 16), Qt.AlignLeft | Qt.AlignVCenter, bottom)
+
+
+def _paint_neon(self, p, card, dark, c, now, diff) -> None:
+    """Glowing digits on a dark panel."""
+    inner = card.adjusted(6, 6, -6, -6)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(8, 8, 16, 235))
+    p.drawRoundedRect(inner, RADIUS - 4, RADIUS - 4)
+    glow = QColor(self.accent) if self.accent is not None else QColor('#ff2bd6')
+    core_col = self.time_color if self.time_color is not None else QColor(255, 235, 255)
+    h, m = _hhmm(self, now)
+    text = f'{h}:{m}'
+    f = _fit_font(self, p, text, inner.width() - 24, 42, QFont.DemiBold)
+    path = QPainterPath()
+    fm = p.fontMetrics()
+    x = inner.center().x() - fm.horizontalAdvance(text) / 2
+    y = inner.center().y() + fm.ascent() / 2 - 6
+    path.addText(QPointF(x, y), f, text)
+    for width, alpha in ((14, 22), (9, 40), (5, 80), (2.5, 150)):   # the glow, wide to tight
+        col = QColor(glow)
+        col.setAlpha(alpha)
+        p.strokePath(path, QPen(col, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.fillPath(path, core_col)
+    label = ' · '.join(x for x in (_label_top(self, now), _label_bottom(self, now, diff)) if x)
+    if label:
+        lc = QColor(glow)
+        lc.setAlpha(210)
+        p.setPen(lc)
+        p.setFont(self._f(9.5, QFont.DemiBold))
+        p.drawText(QRectF(inner.left() + 8, inner.bottom() - 30, inner.width() - 16, 16), Qt.AlignCenter,
+                   p.fontMetrics().elidedText(label, Qt.ElideRight, int(inner.width() - 16)))
+
+
+_SEGMENTS = {'0': 'abcdef', '1': 'bc', '2': 'abged', '3': 'abgcd', '4': 'fgbc', '5': 'afgcd',
+             '6': 'afgedc', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg'}
+
+
+def _seven_segment(p, x, y, w, h, digit, on: QColor, off: QColor) -> None:
+    t = max(2.0, w * 0.16)                      # segment thickness
+
+    def seg(name):
+        hx, hy = h / 2, t / 2
+        return {'a': QRectF(x + t * 0.6, y, w - t * 1.2, t),
+                'g': QRectF(x + t * 0.6, y + h / 2 - hy, w - t * 1.2, t),
+                'd': QRectF(x + t * 0.6, y + h - t, w - t * 1.2, t),
+                'f': QRectF(x, y + t * 0.6, t, hx - t * 0.9),
+                'b': QRectF(x + w - t, y + t * 0.6, t, hx - t * 0.9),
+                'e': QRectF(x, y + hx + t * 0.3, t, hx - t * 0.9),
+                'c': QRectF(x + w - t, y + hx + t * 0.3, t, hx - t * 0.9)}[name]
+    lit = _SEGMENTS.get(digit, '')
+    p.setPen(Qt.NoPen)
+    for name in 'abcdefg':
+        p.setBrush(on if name in lit else off)
+        p.drawRoundedRect(seg(name), t / 2, t / 2)
+
+
+def _paint_lcd(self, p, card, dark, c, now, diff) -> None:
+    """A retro seven-segment display; the colon blinks every second."""
+    panel = card.adjusted(8, 8, -8, -8)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(18, 30, 20, 240) if self.time_color is None else QColor(14, 14, 18, 240))
+    p.drawRoundedRect(panel, 12, 12)
+    on = self.time_color if self.time_color is not None else QColor('#7CFF8A')
+    off = QColor(on)
+    off.setAlpha(28)
+    h, m = _hhmm(self, now)
+    digits = h.rjust(2, ' ') + m
+    dw, dh, gap = (panel.width() - 40) / 4, panel.height() * 0.42, 6
+    total = 4 * dw + 3 * gap + 10
+    x0 = panel.center().x() - total / 2
+    y0 = panel.top() + panel.height() * 0.24
+    for i, d in enumerate(digits):
+        x = x0 + i * (dw + gap) + (10 if i >= 2 else 0)
+        if d != ' ':
+            _seven_segment(p, x, y0, dw, dh, d, on, off)
+        else:
+            _seven_segment(p, x, y0, dw, dh, '8', off, off)
+    colon_x = x0 + 2 * (dw + gap) - gap / 2 + 1
+    p.setBrush(on if now.second % 2 == 0 else off)
+    for fy in (0.32, 0.68):
+        p.drawEllipse(QPointF(colon_x, y0 + dh * fy), 2.6, 2.6)
+    label = ' '.join(x for x in (_label_top(self, now), _label_bottom(self, now, diff),
+                                 f'{now:%S}' if self.seconds else '') if x)
+    if label:
+        p.setPen(on)
+        f = self._f(9.5, QFont.Bold)
+        f.setFamily('Menlo' if IS_MAC else 'Consolas')
+        p.setFont(f)
+        p.drawText(QRectF(panel.left() + 8, panel.bottom() - 30, panel.width() - 16, 16), Qt.AlignCenter,
+                   p.fontMetrics().elidedText(label, Qt.ElideRight, int(panel.width() - 16)))
+
+
+def _paint_minimal(self, p, card, dark, c, now, diff) -> None:
+    """Thin, large digits — nothing else but a small line below."""
+    h, m = _hhmm(self, now)
+    text = f'{h}:{m}'
+    p.setPen(c['text'])
+    _fit_font(self, p, text, card.width() - 30, 52, QFont.ExtraLight)
+    p.drawText(QRectF(card.left(), card.top(), card.width(), card.height() - 18), Qt.AlignCenter, text)
+    line = ' · '.join(x for x in (_label_top(self, now).title() if self.tz_id else '', _label_bottom(self, now, diff)) if x)
+    if line:
+        p.setPen(c['sub'])
+        p.setFont(self._f(10))
+        p.drawText(QRectF(card.left() + 12, card.bottom() - 40, card.width() - 24, 16), Qt.AlignCenter, line)
+
+
+_HOURS = ('twelve', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+          'eleven')
+_PAST = {5: 'five past', 10: 'ten past', 15: 'quarter past', 20: 'twenty past',
+         25: 'twenty-five past', 30: 'half past', 35: 'twenty-five to', 40: 'twenty to',
+         45: 'quarter to', 50: 'ten to', 55: 'five to'}
+
+
+def words_for(hour: int, minute: int) -> tuple:
+    """('quarter past', 'nine') — the time in words, to the nearest five minutes."""
+    m5 = int(round(minute / 5.0)) * 5
+    h = hour + (1 if m5 >= 35 else 0)
+    if m5 == 60:
+        m5, h = 0, hour + 1
+    name = _HOURS[h % 12]
+    if m5 == 0:
+        return name, "o'clock"
+    return _PAST[m5], name
+
+
+def _paint_words(self, p, card, dark, c, now, diff) -> None:
+    """"It's quarter past nine"."""
+    first, second = words_for(now.hour, now.minute)
+    p.setPen(c['sub'])
+    p.setFont(self._f(11, QFont.DemiBold))
+    top = _label_top(self, now)
+    p.drawText(QRectF(card.left() + 16, card.top() + 14, card.width() - 32, 18), Qt.AlignLeft | Qt.AlignVCenter,
+               (top.title() + ' — ' if top else '') + "it's")
+    lines = [first, second] if second != "o'clock" else [first, "o'clock"]
+    y = card.top() + 38
+    for i, line in enumerate(lines):
+        p.setPen(c['text'] if i == (0 if second == "o'clock" else 1) else c['accent'])
+        _fit_font(self, p, line, card.width() - 32, 26 if i == (0 if second == "o'clock" else 1) else 20, QFont.Bold)
+        p.drawText(QRectF(card.left() + 16, y, card.width() - 32, 34), Qt.AlignLeft | Qt.AlignVCenter, line)
+        y += 36
+    bottom = _label_bottom(self, now, diff)
+    if bottom:
+        p.setPen(c['sub'])
+        p.setFont(self._f(10))
+        p.drawText(QRectF(card.left() + 16, card.bottom() - 30, card.width() - 32, 16), Qt.AlignLeft | Qt.AlignVCenter, bottom)
+
+
+def _paint_dots(self, p, card, dark, c, now, diff) -> None:
+    """Hours and minutes as rows of dots: 12 hour dots (24-hour: two rows), then 12 dots for
+    the minutes in fives, plus the extra minutes. The time itself is written small below."""
+    hour = now.hour if self.h24 else (now.hour % 12 or 12)
+    r = 4.0
+    left = card.left() + 16
+    gap = (card.width() - 32 - 2 * r) / 11          # 12 dots fit across the card
+    p.setPen(Qt.NoPen)
+
+    def row(y, count_on, total, color):
+        for i in range(total):
+            dim = QColor(c['track'])
+            p.setBrush(color if i < count_on else dim)
+            p.drawEllipse(QPointF(left + i * gap + r, y), r, r)
+    y = card.top() + 30
+    if self.h24:
+        row(y, min(hour, 12), 12, c['text'])
+        row(y + gap, max(0, hour - 12), 12, c['text'])
+        y += gap * 2 + 6
+    else:
+        row(y, hour, 12, c['text'])
+        y += gap + 6
+    row(y, now.minute // 5, 12, c['accent'])
+    row(y + gap, now.minute % 5, 4, c['accent'])
+    h, m = _hhmm(self, now)
+    line = ' · '.join(x for x in (f'{h}:{m}', _label_top(self, now).title(), _label_bottom(self, now, diff)) if x)
+    p.setPen(c['sub'])
+    p.setFont(self._f(10, QFont.DemiBold))
+    p.drawText(QRectF(card.left() + 16, card.bottom() - 30, card.width() - 32, 16), Qt.AlignLeft | Qt.AlignVCenter,
+               p.fontMetrics().elidedText(line, Qt.ElideRight, int(card.width() - 32)))
+
+
+for _name in ('_paint_bold', '_paint_flip', '_paint_neon', '_paint_lcd', '_paint_minimal',
+              '_paint_words', '_paint_dots'):
+    setattr(ClockWidget, _name, globals()[_name])
 
 
 # ── Network ──────────────────────────────────────────────────────────────────

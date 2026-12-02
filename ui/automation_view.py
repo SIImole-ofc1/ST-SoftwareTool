@@ -5,21 +5,26 @@ Right: the selected automation — its name and steps (add, edit, reorder, remov
 Duplicate, Delete, and how the last run went step by step.
 Steps run on a worker thread so waits never freeze ST; steps that control ST itself are done
 on the UI thread. Everything is saved in settings['automations'] right away.
+
+Each automation can have a system-wide shortcut ("Run with shortcut", core/hotkeys.py) that
+runs it from any app, also while ST's window is closed. Shortcut and typing steps go to the
+app you were using before ST (ST steps aside first) or to an app you choose.
 """
 from __future__ import annotations
 
 import copy
 import threading
+import time
 from datetime import datetime
 from typing import Callable, List, Optional
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QCursor, QFont
+from PySide6.QtGui import QCursor, QFont, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-    QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QSplitter,
-    QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QSpinBox, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 
 from core import automation as auto
@@ -64,10 +69,108 @@ class _Runner(QThread):
             if self._stop:
                 break
             self.step_started.emit(i)
+            if step.get('type') in ('keys', 'type_text') and not step.get('target'):
+                self._ui({'type': '_yield_focus'})     # ST steps aside: the keys go to that app
+                time.sleep(0.5)
             ok, msg = auto.run_step(step, ui=self._ui, should_stop=lambda: self._stop)
             good, bad = good + ok, bad + (not ok)
             self.step_done.emit(i, ok, msg)
         self.all_done.emit(good, bad, self._stop)
+
+
+# ── recording a shortcut ──────────────────────────────────────────────────────
+
+_QT_NAMES = {Qt.Key_Return: 'return', Qt.Key_Enter: 'return', Qt.Key_Tab: 'tab',
+             Qt.Key_Space: 'space', Qt.Key_Backspace: 'backspace', Qt.Key_Escape: 'esc',
+             Qt.Key_Delete: 'delete', Qt.Key_Left: 'left', Qt.Key_Right: 'right', Qt.Key_Up: 'up',
+             Qt.Key_Down: 'down', Qt.Key_Home: 'home', Qt.Key_End: 'end',
+             Qt.Key_PageUp: 'pageup', Qt.Key_PageDown: 'pagedown',
+             **{getattr(Qt, f'Key_F{i}'): f'f{i}' for i in range(1, 13)}}
+_SHIFTED = {'!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8',
+            '(': '9', ')': '0', '_': '-', '+': '=', '{': '[', '}': ']', '|': '\\', ':': ';',
+            '"': "'", '<': ',', '>': '.', '?': '/', '~': '`'}
+_QT_FROM_NAME = {'return': 'Return', 'tab': 'Tab', 'space': 'Space', 'backspace': 'Backspace',
+                 'esc': 'Esc', 'escape': 'Esc', 'delete': 'Del', 'left': 'Left', 'right': 'Right',
+                 'up': 'Up', 'down': 'Down', 'home': 'Home', 'end': 'End', 'pageup': 'PgUp',
+                 'pagedown': 'PgDown', **{f'f{i}': f'F{i}' for i in range(1, 13)}}
+
+
+def keys_from_sequence(seq: QKeySequence) -> str:
+    """A recorded QKeySequence -> our text ("cmd+shift+4", "ctrl+alt+t"); '' if unusable."""
+    if seq.isEmpty():
+        return ''
+    comb = seq[0]
+    mods, key = comb.keyboardModifiers(), comb.key()
+    parts = []
+    shifted = False
+    if IS_MAC:      # Qt calls ⌘ "Control" and ⌃ "Meta" on a Mac
+        for flag, name in ((Qt.MetaModifier, 'ctrl'), (Qt.AltModifier, 'option'),
+                           (Qt.ShiftModifier, 'shift'), (Qt.ControlModifier, 'cmd')):
+            if mods & flag:
+                parts.append(name)
+    else:
+        for flag, name in ((Qt.ControlModifier, 'ctrl'), (Qt.AltModifier, 'alt'),
+                           (Qt.ShiftModifier, 'shift'), (Qt.MetaModifier, 'win')):
+            if mods & flag:
+                parts.append(name)
+    name = _QT_NAMES.get(key)
+    if name is None:
+        code = key.value if hasattr(key, 'value') else int(key)
+        if not 0x20 < code < 0x7F:
+            return ''
+        ch = chr(code).lower()
+        if ch in _SHIFTED:                    # Shift+1 is recorded as "!": the key is 1
+            ch, shifted = _SHIFTED[ch], True
+        name = ch
+    if shifted and 'shift' not in parts:
+        parts.append('shift')
+    return '+'.join(parts + [name])
+
+
+def sequence_from_keys(text: str) -> QKeySequence:
+    try:
+        mods, key = auto.parse_keys(text)
+    except ValueError:
+        return QKeySequence()
+    qt = ({'cmd': 'Ctrl', 'command': 'Ctrl', 'ctrl': 'Meta', 'control': 'Meta', 'option': 'Alt',
+           'alt': 'Alt', 'opt': 'Alt', 'shift': 'Shift'} if IS_MAC else
+          {'ctrl': 'Ctrl', 'control': 'Ctrl', 'alt': 'Alt', 'shift': 'Shift', 'win': 'Meta',
+           'cmd': 'Meta', 'windows': 'Meta'})
+    parts = [qt[m] for m in mods] + [_QT_FROM_NAME.get(key, key.upper())]
+    return QKeySequence.fromString('+'.join(parts), QKeySequence.PortableText)
+
+
+class ShortcutEdit(QWidget):
+    """Click it and press a shortcut; Clear removes it. text() / set_text() use our format."""
+    changed = Signal(str)
+
+    def __init__(self, text: str = '', parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self._edit = QKeySequenceEdit()
+        try:
+            self._edit.setMaximumSequenceLength(1)
+        except AttributeError:
+            pass
+        self._edit.setToolTip('Click here, then press the shortcut')
+        self._edit.editingFinished.connect(self._done)
+        self._clear = QPushButton('Clear')
+        self._clear.clicked.connect(lambda: (self._edit.clear(), self._done()))
+        lay.addWidget(self._edit, 1)
+        lay.addWidget(self._clear)
+        self.set_text(text)
+
+    def text(self) -> str:
+        return keys_from_sequence(self._edit.keySequence())
+
+    def set_text(self, text: str) -> None:
+        self._edit.blockSignals(True)
+        self._edit.setKeySequence(sequence_from_keys(text) if text else QKeySequence())
+        self._edit.blockSignals(False)
+
+    def _done(self) -> None:
+        self.changed.emit(self.text())
 
 
 # ── editing one step ──────────────────────────────────────────────────────────
@@ -230,19 +333,30 @@ class StepDialog(QDialog):
                     'makes it an auto-clicker (Stop ends it). '
                     + ('Needs Privacy & Security › Accessibility for ST.' if IS_MAC else ''))
         elif kind == 'keys':
-            self._line('keys', 'Shortcut:', 'e.g. cmd+shift+4' if IS_MAC else 'e.g. ctrl+alt+t')
-            hint = ('Keys joined with +: ' + ('cmd, ctrl, option, shift' if IS_MAC else
-                                              'ctrl, alt, shift, win') +
-                    ', then a letter, number, f1–f12, space, return, tab, esc, delete, '
-                    'arrows (left, right, up, down).'
-                    + (' Needs Privacy & Security › Accessibility for ST.' if IS_MAC else ''))
+            rec = ShortcutEdit(s.get('keys', ''))
+            self._form.addRow('Shortcut:', rec)
+            text = self._line('keys', 'Or type it:', 'e.g. cmd+shift+4' if IS_MAC else 'e.g. ctrl+alt+t')
+            rec.changed.connect(lambda t: text.setText(t) if t else None)
+            text.editingFinished.connect(lambda: rec.set_text(text.text()))
+            self._target_row(s, 'Press it in:')
+            hint = ('Click the Shortcut box and press the keys (or type them joined with +: '
+                    + ('cmd, ctrl, option, shift' if IS_MAC else 'ctrl, alt, shift, win')
+                    + '). They are pressed in the app you choose — by default the app you were '
+                    'using before ST: ST steps aside first, so it works from the ▶ button too. '
+                    'To run this automation with a shortcut of its own, use "Run with shortcut" '
+                    'next to its name.'
+                    + (' Needs Privacy & Security › Accessibility for ST (ST asks the first time).'
+                       if IS_MAC else ''))
         elif kind == 'type_text':
             edit = QPlainTextEdit(s.get('text', ''))
             edit.setFixedHeight(70)
             self._fields['text'] = edit
             self._form.addRow('Text:', edit)
-            hint = ('Typed into whatever window is in front.'
-                    + (' Needs Privacy & Security › Accessibility for ST.' if IS_MAC else ''))
+            self._target_row(s, 'Type it into:')
+            hint = ('Typed into the app you choose — by default the app you were using before '
+                    'ST (ST steps aside first).'
+                    + (' Needs Privacy & Security › Accessibility for ST (ST asks the first time).'
+                       if IS_MAC else ''))
         elif kind == 'st':
             combo = QComboBox()
             for key, label in auto.ST_ACTIONS.items():
@@ -262,6 +376,18 @@ class StepDialog(QDialog):
             self._line('text', 'Message:', 'e.g. All set!')
         self.hint.setText(hint)
         self.hint.setVisible(bool(hint))
+
+    def _target_row(self, s: dict, label: str) -> None:
+        combo = QComboBox()
+        combo.setEditable(True)
+        combo.addItem('')                     # shown as the placeholder below
+        combo.addItems(auto.running_app_names())
+        combo.setCurrentText(s.get('target', ''))
+        combo.lineEdit().setPlaceholderText('The app you were using before ST')
+        combo.setToolTip('Leave empty for the app you were using before ST, or pick / type an '
+                         'app: it is brought to the front (opened if needed) first.')
+        self._fields['target'] = combo
+        self._form.addRow(label, combo)
 
     # helpers
     def _choose_app(self, edit: QLineEdit):
@@ -356,8 +482,19 @@ class AutomationView(QWidget):
         self._runner: Optional[_Runner] = None
         self._running_id: Optional[str] = None
         self._results: dict = {}            # automation id -> {step index: (ok, msg)}
+        self._hotkey_problems: dict = {}    # automation id -> why its shortcut didn't register
+        self._by_shortcut = False           # the running automation was started by its shortcut
+        from core.hotkeys import HotkeyManager
+        self._hotkeys = HotkeyManager(self)
+        self._hotkeys.pressed.connect(self._shortcut_pressed)
         self._build_ui()
+        self._register_shortcuts()
         self._refresh_list()
+        if IS_MAC:      # which app was in front before ST (keys / typing go there)
+            self._front_timer = QTimer(self)
+            self._front_timer.setInterval(800)
+            self._front_timer.timeout.connect(auto.note_front_app)
+            self._front_timer.start()
 
     # ── UI ────────────────────────────────────────────────────────────────────
 
@@ -412,6 +549,18 @@ class AutomationView(QWidget):
         self._name.editingFinished.connect(self._rename)
         name_row.addWidget(self._name, 1)
         rl.addLayout(name_row)
+        hk_row = QHBoxLayout()
+        hk_row.addWidget(QLabel('Run with shortcut:'))
+        self._hotkey = ShortcutEdit()
+        self._hotkey.setToolTip('A keyboard shortcut that runs this automation from any app — '
+                                'also while ST is in the background. Click, then press the keys.')
+        self._hotkey.changed.connect(self._set_hotkey)
+        hk_row.addWidget(self._hotkey, 1)
+        rl.addLayout(hk_row)
+        self._hotkey_note = QLabel('')
+        self._hotkey_note.setWordWrap(True)
+        self._hotkey_note.setStyleSheet('color: #888888; font-size: 11px;')
+        rl.addWidget(self._hotkey_note)
         self._steps = QListWidget()
         self._steps.setDragDropMode(QAbstractItemView.NoDragDrop)
         self._steps.itemDoubleClicked.connect(lambda *_: self._edit_step())
@@ -490,8 +639,11 @@ class AutomationView(QWidget):
             run.setToolTip(f'Run "{a["name"]}"')
             run.clicked.connect(lambda _=False, i=a['id']: self.run(i))
             lay.addWidget(run)
+            keys = a.get('hotkey') or ''
+            shortcut = (f'  ·  {auto.pretty_keys(keys)}' + (' ⚠' if a['id'] in self._hotkey_problems else '')
+                        if keys else '')
             label = QLabel(f'<b>{a["name"]}</b><br><span style="color:#888888; font-size:11px;">'
-                           f'{len(a["steps"])} step{"s" if len(a["steps"]) != 1 else ""}</span>')
+                           f'{len(a["steps"])} step{"s" if len(a["steps"]) != 1 else ""}{shortcut}</span>')
             label.setTextFormat(Qt.RichText)
             lay.addWidget(label, 1)
             item.setSizeHint(card.sizeHint())
@@ -560,10 +712,51 @@ class AutomationView(QWidget):
 
     # ── steps ─────────────────────────────────────────────────────────────────
 
+    # ── shortcuts that run an automation ──────────────────────────────────────
+
+    def _register_shortcuts(self):
+        self._hotkey_problems = self._hotkeys.set(
+            {a['id']: a.get('hotkey', '') for a in self._items if a.get('hotkey')})
+
+    def _set_hotkey(self, text: str):
+        a = self._current()
+        if a is None:
+            return
+        if text and any(b is not a and b.get('hotkey') == text for b in self._items):
+            other = next(b['name'] for b in self._items if b is not a and b.get('hotkey') == text)
+            self._hotkey.set_text(a.get('hotkey', ''))
+            self._hotkey_note.setText(f'{auto.pretty_keys(text)} already runs "{other}".')
+            return
+        if text:
+            a['hotkey'] = text
+        else:
+            a.pop('hotkey', None)
+        self._store()
+        self._register_shortcuts()
+        self._refresh_list(a['id'])
+
+    def _show_hotkey(self, a):
+        self._hotkey.setEnabled(a is not None)
+        self._hotkey.set_text((a or {}).get('hotkey', ''))
+        keys = (a or {}).get('hotkey', '')
+        problem = self._hotkey_problems.get((a or {}).get('id'))
+        if problem:
+            self._hotkey_note.setText(f'⚠ {auto.pretty_keys(keys)}: {problem}. Pick another shortcut.')
+        elif keys:
+            self._hotkey_note.setText(f'Press {auto.pretty_keys(keys)} anywhere to run it — also '
+                                      'while ST is in the background.')
+        else:
+            self._hotkey_note.setText('')
+
+    def _shortcut_pressed(self, automation_id: str):
+        if self.run(automation_id):
+            self._by_shortcut = True
+
     def _on_select(self, *_):
         a = self._current()
         self._name.setEnabled(a is not None)
         self._name.setText(a['name'] if a else '')
+        self._show_hotkey(a)
         self._show_steps()
         self._update_buttons()
 
@@ -675,6 +868,7 @@ class AutomationView(QWidget):
             self._status.setText('Another automation is still running — Stop it first.')
             return False
         self._running_id = a['id']
+        self._by_shortcut = False
         self._results[a['id']] = {}
         ids = [x['id'] for x in self._items]
         if self._current() is not a:
@@ -702,10 +896,27 @@ class AutomationView(QWidget):
         if (self._current() or {}).get('id') == self._running_id:
             self._show_steps()
 
+    def _yield_focus(self):
+        """Before keys / typing for "the app you were using": if ST is in front, step aside so
+        that app gets them (when a shortcut started the automation, it already is in front)."""
+        if QApplication.applicationState() != Qt.ApplicationActive:
+            return
+        if IS_MAC:
+            if not auto.activate_previous_app():
+                from core import mac_appkit
+                mac_appkit.deactivate_app()
+        elif IS_WINDOWS:
+            prev = auto.win_previous_window(int(self.window().winId()))
+            if prev:
+                auto.win_foreground(prev)
+
     def _do_ui_step(self, step: dict):
         mw = self.window()
         try:
-            if step.get('type') == 'notify':
+            if step.get('type') == '_yield_focus':
+                self._yield_focus()
+                result = (True, '')
+            elif step.get('type') == 'notify':
                 if hasattr(mw, '_notify'):
                     mw._notify('ST-SoftwareTool  —  Automation', step.get('text', ''))
                 result = (True, 'Shown')
@@ -731,9 +942,15 @@ class AutomationView(QWidget):
             text = f'"{a["name"]}" done at {when} — all {ok} step(s) worked.'
         self._status.setText(text)
         self._running_id = None
+        if self._by_shortcut and bad and not stopped:
+            mw = self.window()                  # ST may be in the background: tell the user
+            if hasattr(mw, '_notify'):
+                mw._notify('ST-SoftwareTool  —  Automation', text)
+        self._by_shortcut = False
         self._update_buttons()
 
     def cleanup(self):
+        self._hotkeys.clear()
         if self._runner is not None and self._runner.isRunning():
             self._runner.stop()
             self._runner.wait(2000)

@@ -37,8 +37,8 @@ STEP_TYPES: Dict[str, str] = {
     'shell':      'Run a command',
     'wait':       'Wait',
     'click':      'Click on the screen',
-    'keys':       'Press a keyboard shortcut',
-    'type_text':  'Type text',
+    'keys':       'Press a keyboard shortcut in an app',
+    'type_text':  'Type text into an app',
     'st':         'ST-SoftwareTool action',
     'notify':     'Show a notification',
 }
@@ -89,10 +89,12 @@ def describe(step: dict) -> str:
             text += f' — {times} times, every {float(step.get("interval", 1.0)):g} s'
         return text
     if t == 'keys':
-        return f'{label}: {step.get("keys", "")}'
+        where = step.get('target') or 'the app you were using'
+        return f'Press {pretty_keys(step.get("keys", ""))} in {where}'
     if t == 'type_text':
         text = step.get('text', '')
-        return f'{label}: "{text[:40]}{"…" if len(text) > 40 else ""}"'
+        where = step.get('target') or 'the app you were using'
+        return f'Type "{text[:40]}{"…" if len(text) > 40 else ""}" into {where}'
     if t == 'st':
         action = ST_ACTIONS.get(step.get('action'), step.get('action', ''))
         if step.get('action') == 'gui' and step.get('tab'):
@@ -174,6 +176,48 @@ def accessibility_allowed() -> bool:
 
 _NEEDS_ACCESS = ('ST needs permission to control the mouse and keyboard: System Settings › '
                  'Privacy & Security › Accessibility › turn on ST-SoftwareTool, then try again.')
+_asked_access = False
+
+
+def request_accessibility() -> None:
+    """macOS: show the system's "allow ST to control this computer" prompt and open
+    System Settings › Privacy & Security › Accessibility (once per run of ST)."""
+    global _asked_access
+    if not IS_MAC or _asked_access:
+        return
+    _asked_access = True
+    try:
+        import ctypes.util
+        ax = ctypes.cdll.LoadLibrary(
+            '/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices')
+        cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library('CoreFoundation'))
+        vp = ctypes.c_void_p
+        key = vp.in_dll(ax, 'kAXTrustedCheckOptionPrompt')
+        true = vp.in_dll(cf, 'kCFBooleanTrue')
+        cf.CFDictionaryCreate.restype = vp
+        cf.CFDictionaryCreate.argtypes = [vp, ctypes.POINTER(vp), ctypes.POINTER(vp), ctypes.c_long,
+                                          vp, vp]
+        keys, values = (vp * 1)(key.value), (vp * 1)(true.value)
+        options = cf.CFDictionaryCreate(None, keys, values, 1,
+                                        ctypes.addressof(vp.in_dll(cf, 'kCFTypeDictionaryKeyCallBacks')),
+                                        ctypes.addressof(vp.in_dll(cf, 'kCFTypeDictionaryValueCallBacks')))
+        ax.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+        ax.AXIsProcessTrustedWithOptions.argtypes = [vp]
+        ax.AXIsProcessTrustedWithOptions(options)
+        cf.CFRelease.argtypes = [vp]
+        cf.CFRelease(options)
+    except Exception:
+        pass
+    try:
+        subprocess.Popen(['open', 'x-apple.systempreferences:com.apple.preference.security'
+                                  '?Privacy_Accessibility'])
+    except OSError:
+        pass
+
+
+def _no_access() -> Tuple[bool, str]:
+    request_accessibility()
+    return False, _NEEDS_ACCESS
 
 
 def _mac_running_apps() -> List[Tuple[int, str, str, object]]:
@@ -199,6 +243,45 @@ def _mac_running_apps() -> List[Tuple[int, str, str, object]]:
         bundle = text(mk._send(vp)(app, mk._sel(b'bundleIdentifier')))
         out.append((pid, name, bundle, app))
     return out
+
+
+_last_other_pid = 0           # the app in front before ST (macOS), see note_front_app()
+
+
+def note_front_app() -> None:
+    """macOS: remember which other app is in front (called every second or so), so ST can hand
+    the front back to it before pressing keys "in the app you were using"."""
+    global _last_other_pid
+    if not IS_MAC:
+        return
+    try:
+        from core import mac_appkit as mk
+        vp = ctypes.c_void_p
+        ws = mk._send(vp)(mk._cls(b'NSWorkspace'), mk._sel(b'sharedWorkspace'))
+        app = mk._send(vp)(ws, mk._sel(b'frontmostApplication'))
+        if app:
+            pid = int(mk._send(ctypes.c_int)(app, mk._sel(b'processIdentifier')))
+            if pid != os.getpid():
+                _last_other_pid = pid
+    except Exception:
+        pass
+
+
+def activate_previous_app() -> bool:
+    """macOS: bring the app that was in front before ST back to the front."""
+    if not IS_MAC or not _last_other_pid:
+        return False
+    try:
+        from core import mac_appkit as mk
+        vp = ctypes.c_void_p
+        app = mk._send(vp, ctypes.c_int)(mk._cls(b'NSRunningApplication'),
+                                         mk._sel(b'runningApplicationWithProcessIdentifier:'),
+                                         _last_other_pid)
+        if not app:
+            return False
+        return bool(mk._send(ctypes.c_bool, ctypes.c_ulong)(app, mk._sel(b'activateWithOptions:'), 3))
+    except Exception:
+        return False
 
 
 def running_app_names() -> List[str]:
@@ -268,6 +351,39 @@ _WIN_KEYS = {
 }
 _WIN_MODS = {'ctrl': 0x11, 'control': 0x11, 'shift': 0x10, 'alt': 0x12, 'win': 0x5B,
              'cmd': 0x5B, 'windows': 0x5B}
+_WIN_EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B}
+
+
+def pretty_keys(text: str) -> str:
+    """'cmd+shift+4' -> '⌘⇧4' (macOS) / 'ctrl+alt+t' -> 'Ctrl+Alt+T' (Windows)."""
+    try:
+        mods, key = parse_keys(text)
+    except ValueError:
+        return text or ''
+    names = {'return': 'Return', 'enter': 'Return', 'tab': 'Tab', 'space': 'Space',
+             'backspace': 'Backspace', 'esc': 'Esc', 'escape': 'Esc', 'delete': 'Delete',
+             'left': '←', 'right': '→', 'up': '↑', 'down': '↓', 'home': 'Home', 'end': 'End',
+             'pageup': 'Page Up', 'pagedown': 'Page Down'}
+    k = names.get(key, key.upper())
+    if IS_MAC:
+        sym = {'ctrl': '⌃', 'control': '⌃', 'alt': '⌥', 'option': '⌥', 'opt': '⌥', 'shift': '⇧',
+               'cmd': '⌘', 'command': '⌘'}
+        order = ['⌃', '⌥', '⇧', '⌘']
+        return ''.join(sorted({sym[m] for m in mods}, key=order.index)) + k
+    label = {'ctrl': 'Ctrl', 'control': 'Ctrl', 'alt': 'Alt', 'shift': 'Shift', 'win': 'Win',
+             'cmd': 'Win', 'windows': 'Win'}
+    return '+'.join([label[m] for m in mods] + [k])
+
+
+def win_vk(key: str) -> Optional[int]:
+    """Windows virtual-key code of a key name ('a', 'f5', 'left', '/')."""
+    vk = _WIN_KEYS.get(key)
+    if vk is None and len(key) == 1 and IS_WINDOWS:
+        res = ctypes.windll.user32.VkKeyScanW(ord(key))
+        vk = res & 0xFF if res != -1 else None
+    elif vk is None and len(key) == 1 and (key.isalnum()):
+        vk = ord(key.upper())
+    return vk
 
 
 def parse_keys(text: str) -> Tuple[List[str], str]:
@@ -350,6 +466,66 @@ def _open_app(name: str) -> Tuple[bool, str]:
             return False, str(exc)
     subprocess.Popen(['xdg-open', name])
     return True, f'Opened {name}'
+
+
+def focus_app(name: str) -> Tuple[bool, str]:
+    """Bring an app to the front (opening it if it isn't running) — before keys / typing."""
+    name = (name or '').strip()
+    if IS_MAC:
+        return _open_app(name)                       # `open -a` brings a running app forward
+    if IS_WINDOWS:
+        import psutil
+        want = os.path.splitext(os.path.basename(name))[0].lower()
+        for hwnd, pid, _cls in _win_top_windows():
+            try:
+                exe = os.path.splitext(psutil.Process(pid).name())[0].lower()
+            except Exception:
+                continue
+            if exe == want:
+                return (True, f'{name} is in front') if win_foreground(hwnd) else \
+                    (False, f'Windows did not let ST bring {name} to the front')
+        ok, msg = _open_app(name)
+        if ok:
+            time.sleep(1.5)                          # give it time to open its window
+        return ok, msg
+    return False, 'Not supported on this system'
+
+
+def win_foreground(hwnd: int) -> bool:
+    """Windows: bring a window to the front. Windows only lets the app in front do that, so
+    an Alt key press first (the usual way) unlocks it when ST isn't in front."""
+    user32 = ctypes.windll.user32
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)                   # SW_RESTORE
+    if user32.SetForegroundWindow(hwnd):
+        return True
+    user32.keybd_event(0x12, 0, 0, 0)                # Alt down / up
+    user32.keybd_event(0x12, 0, 2, 0)
+    return bool(user32.SetForegroundWindow(hwnd))
+
+
+def win_previous_window(own_hwnd: int) -> Optional[int]:
+    """Windows: the window just below ST's in the z-order that belongs to another app (the one
+    the user was using before switching to ST)."""
+    user32 = ctypes.windll.user32
+    user32.GetWindow.restype = ctypes.c_void_p
+    user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    from ctypes import wintypes
+    h = user32.GetWindow(own_hwnd, 2)                # GW_HWNDNEXT
+    for _ in range(5000):
+        if not h:
+            return None
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if pid.value != os.getpid() and user32.IsWindowVisible(h) \
+                and user32.GetWindowTextLengthW(h) > 0 and not user32.GetWindow(h, 4) \
+                and not user32.GetWindowLongW(ctypes.c_void_p(h), -20) & 0x80:   # WS_EX_TOOLWINDOW
+            cls = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(ctypes.c_void_p(h), cls, 256)
+            if cls.value not in _WIN_SHELL_CLASSES:
+                return h
+        h = user32.GetWindow(h, 2)
+    return None
 
 
 def _quit_app(name: str) -> Tuple[bool, str]:
@@ -452,7 +628,7 @@ def _shell(command: str, wait: bool) -> Tuple[bool, str]:
 def _click(x: float, y: float, button: str) -> Tuple[bool, str]:
     if IS_MAC:
         if not accessibility_allowed():
-            return False, _NEEDS_ACCESS
+            return _no_access()
         cg = _cg()
         pt = cg.CGPoint(float(x), float(y))
         right = button == 'right'
@@ -487,7 +663,7 @@ def _keys(text: str) -> Tuple[bool, str]:
         return False, str(exc)
     if IS_MAC:
         if not accessibility_allowed():
-            return False, _NEEDS_ACCESS
+            return _no_access()
         cg = _cg()
         flags = 0
         for m in mods:
@@ -498,18 +674,21 @@ def _keys(text: str) -> Tuple[bool, str]:
             cg.CGEventPost(0, ev)
             cg.CFRelease(ev)
             time.sleep(0.02)
-        return True, f'Pressed {text}'
+        return True, f'Pressed {pretty_keys(text)}'
     if IS_WINDOWS:
         user32 = ctypes.windll.user32
-        vk = _WIN_KEYS.get(key)
+        vk = win_vk(key)
         if vk is None:
-            vk = user32.VkKeyScanW(ord(key)) & 0xFF
+            return False, f'Unknown key "{key}"'
         codes = [_WIN_MODS[m] for m in mods] + [vk]
+        # arrows, Home / End, Page Up / Down, Insert, Delete and the Windows key are
+        # "extended" keys: without the flag Windows reads them as the number pad's keys
+        ext = lambda c: 1 if c in _WIN_EXTENDED else 0     # KEYEVENTF_EXTENDEDKEY
         for c in codes:
-            user32.keybd_event(c, 0, 0, 0)
+            user32.keybd_event(c, 0, ext(c), 0)
         for c in reversed(codes):
-            user32.keybd_event(c, 0, 2, 0)                    # KEYEVENTF_KEYUP
-        return True, f'Pressed {text}'
+            user32.keybd_event(c, 0, 2 | ext(c), 0)        # KEYEVENTF_KEYUP
+        return True, f'Pressed {pretty_keys(text)}'
     return False, 'Not supported on this system'
 
 
@@ -518,7 +697,7 @@ def _type_text(text: str) -> Tuple[bool, str]:
         return True, 'Nothing to type'
     if IS_MAC:
         if not accessibility_allowed():
-            return False, _NEEDS_ACCESS
+            return _no_access()
         cg = _cg()
         for ch in text:
             units = ch.encode('utf-16-le')
@@ -617,9 +796,15 @@ def run_step(step: dict, ui: Optional[Callable[[dict], Tuple[bool, str]]] = None
             if times > 1:
                 msg = f'Clicked {times} times at {step.get("x", 0)}, {step.get("y", 0)}'
             return ok, msg
-        if t == 'keys':
-            return _keys(step.get('keys', ''))
-        if t == 'type_text':
+        if t in ('keys', 'type_text'):
+            target = (step.get('target') or '').strip()
+            if target:
+                ok, msg = focus_app(target)
+                if not ok:
+                    return ok, msg
+                time.sleep(0.6)                   # let it come to the front
+            if t == 'keys':
+                return _keys(step.get('keys', ''))
             return _type_text(step.get('text', ''))
         if t in ('st', 'notify'):
             if ui is None:

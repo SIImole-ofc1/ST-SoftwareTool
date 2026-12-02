@@ -351,7 +351,7 @@ class PerfWidget(PerfPanel):
         macOS widgets do. Without the blur it stays the solid card it always was."""
         from ui import glass
         if self.backdrop.attached:
-            self._tint = 0.28 + 0.58 * (1.0 - glass.blur_alpha(self._blur_setting))
+            self._tint = glass.widget_tint_alpha(self._blur_setting)
         else:
             self._tint = 218 / 255
         self.update()

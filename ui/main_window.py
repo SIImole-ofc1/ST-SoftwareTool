@@ -32,9 +32,10 @@ class MainWindow(QMainWindow):
         self._app_icon = vault.icon("STsoftwareterminalLOGO.png.png")
         self.setWindowIcon(self._app_icon)
 
-        # macOS Glass theme: the window must be translucent before its native window
+        # Glass theme (macOS): the window must be translucent before its native window
         # exists. Opaque themes paint a solid background, so they look the same.
         self._backdrop = glass.MacBackdrop(self)
+        self._win_glass = False          # Windows: Glass paints the frosted wallpaper itself
         self._glass_native = glass.native_blur_supported()
         if self._glass_native:
             self.setAttribute(Qt.WA_TranslucentBackground)
@@ -652,7 +653,7 @@ class MainWindow(QMainWindow):
             ("Light  —  Black && White", "light"),
             ("High Contrast", "hc"),
             ("Classic", "win95"),
-            ("macOS Glass", "glass"),
+            ("Glass", "glass"),
         ):
             a = QAction(label, self)
             a.triggered.connect(lambda _=False, k=key: self._set_theme(k))
@@ -753,6 +754,30 @@ class MainWindow(QMainWindow):
             self.terminal.set_theme(glass.THEME_KEY, keep_output=True)
             self.gui.set_perf_theme(glass.THEME_KEY)
 
+    def paintEvent(self, event):
+        if self._win_glass:
+            # Windows Glass: the desktop wallpaper behind the window, frosted, then the tint
+            from PySide6.QtCore import QRect, QRectF
+            from PySide6.QtGui import QLinearGradient, QPainter
+            from ui import win_glass
+            gloss, blur = glass.settings_values(self.manager.settings)
+            p = QPainter(self)
+            rect = QRectF(self.rect())
+            win_glass.paint(p, QRect(self.mapToGlobal(self.rect().topLeft()), self.size()), rect,
+                            0.35 + 0.65 * glass.frost(blur))
+            top, bottom = glass.window_tint(gloss, blur)
+            grad = QLinearGradient(0, 0, 0, rect.height())
+            grad.setColorAt(0, top)
+            grad.setColorAt(1, bottom)
+            p.fillRect(rect, grad)
+            p.end()
+        super().paintEvent(event)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if self._win_glass:
+            self.update()                # the wallpaper behind the window changed
+
     def showEvent(self, event):
         super().showEvent(event)
         if self.manager.settings.get("theme") == glass.THEME_KEY and not self._backdrop.attached:
@@ -764,9 +789,16 @@ class MainWindow(QMainWindow):
         if theme == glass.THEME_KEY:
             gloss, blur = glass.settings_values(self.manager.settings)
             dark = glass.is_dark()
+            if IS_WINDOWS:
+                # the frosted wallpaper + tint are painted in paintEvent()
+                self._win_glass = True
+                self.setStyleSheet(glass.build_qss(gloss, blur, True, dark, painted_backdrop=True))
+                self.update()
+                return
             native = self._backdrop.apply(True, blur, dark) if self.isVisible() else self._glass_native
             self.setStyleSheet(glass.build_qss(gloss, blur, native, dark))
             return
+        self._win_glass = False
         self._backdrop.apply(False, 0, True)
 
         if theme == "dark":

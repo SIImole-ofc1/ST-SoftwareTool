@@ -123,7 +123,7 @@ class MenuBarPopup(QWidget):
             self._backdrop = mac_appkit.BlurBackdrop(material='hud', mask_png=rounded_mask_png(r),
                                                      cap_inset=r + 1)
         if self._backdrop is not None and self._backdrop.attach(int(self.winId())):
-            self._backdrop.update(want, 0.85, dark=None)
+            self._backdrop.update(want, 1.0, dark=None)      # below 1 macOS stops blurring
 
     def apply_sections(self, settings: dict) -> None:
         keys = settings.get('popup_sections')

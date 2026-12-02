@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QTableView, QAbstractItemView, QHeaderView,
     QGridLayout, QSlider, QSpinBox,
 )
-from PySide6.QtCore import Qt, Signal, QTimer, QThread
+from PySide6.QtCore import Qt, Signal, QTimer, QThread, QSize
 from PySide6.QtGui import QFont, QColor, QBrush, QIcon
 from core.device_manager import DeviceManager
 from core.performance_monitor import PerformanceMonitor
@@ -1160,16 +1160,67 @@ class GUIView(QWidget):
 
     # ── tab: Settings ─────────────────────────────────────────────────────────
 
-    def _tab_settings(self) -> QWidget:
-        # Scroll area so groups don't get squashed on small windows
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.NoFrame)
+    # Settings sections: (key, name in the sidebar)
+    SETTINGS_SECTIONS = (
+        ('appearance', 'Appearance'),
+        ('widgets', 'Widgets && Menu Bar' if IS_MAC else 'Desktop Widgets'),
+        ('notifications', 'Notifications'),
+        ('protection', 'Protection && Privacy'),
+        ('startup', 'Startup && Terminal'),
+        ('categories', 'App Categories'),
+        ('homebrew', 'Homebrew'),
+        ('delete', 'Delete ST-SoftwareTool'),
+    )
 
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(14)
+    def _tab_settings(self) -> QWidget:
+        """Settings: sections in a sidebar on the left (with a search box), the chosen
+        section's settings on the right, and Apply Changes always at the bottom."""
+        from PySide6.QtWidgets import QStackedWidget
+        outer = QWidget()
+        root = QVBoxLayout(outer)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        body = QHBoxLayout()
+        body.setContentsMargins(10, 10, 10, 6)
+        body.setSpacing(10)
+        root.addLayout(body, 1)
+
+        side = QVBoxLayout()
+        self._settings_search = QLineEdit()
+        self._settings_search.setPlaceholderText("Search settings…")
+        self._settings_search.setClearButtonEnabled(True)
+        self._settings_search.setFixedWidth(210)
+        side.addWidget(self._settings_search)
+        self._settings_nav = QListWidget()
+        self._settings_nav.setFixedWidth(210)
+        self._settings_nav.setObjectName("settingsNav")
+        side.addWidget(self._settings_nav, 1)
+        self._settings_found = QLabel("")
+        self._settings_found.setWordWrap(True)
+        self._settings_found.setFixedWidth(210)
+        self._settings_found.setStyleSheet("font-size: 10px; color: #888888;")
+        side.addWidget(self._settings_found)
+        body.addLayout(side)
+
+        self._settings_stack = QStackedWidget()
+        body.addWidget(self._settings_stack, 1)
+        self._settings_pages = {}            # key -> (scroll area, layout of its page)
+
+        def page(key):
+            if key not in self._settings_pages:
+                scroll = QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setFrameShape(QScrollArea.NoFrame)
+                inner = QWidget()
+                lay = QVBoxLayout(inner)
+                lay.setContentsMargins(4, 4, 8, 4)
+                lay.setSpacing(14)
+                scroll.setWidget(inner)
+                self._settings_pages[key] = (scroll, lay)
+            return self._settings_pages[key][1]
+
+        def add(key, widget):
+            page(key).addWidget(widget)
 
         # ── Theme ─────────────────────────────────────────────────────────────
         theme_box = QGroupBox("Theme")
@@ -1179,7 +1230,7 @@ class GUIView(QWidget):
         self.rb_light   = QRadioButton("Light  —  Black && White")
         self.rb_hc      = QRadioButton("High Contrast")
         self.rb_win95   = QRadioButton("Classic")
-        self.rb_glass   = QRadioButton("macOS Glass  —  frosted && glossy, follows Light / Dark mode")
+        self.rb_glass   = QRadioButton("Glass  —  frosted && glossy, follows Light / Dark mode")
         bg_theme = QButtonGroup(self)
         for rb in (self.rb_dark, self.rb_dark_bw, self.rb_light, self.rb_hc, self.rb_win95,
                    self.rb_glass):
@@ -1205,7 +1256,7 @@ class GUIView(QWidget):
         self.chk_performance.setChecked(bool(self.manager.settings.get("performance_mode", False)))
         self.chk_performance.toggled.connect(self._toggle_performance)
         tl.addWidget(self.chk_performance)
-        layout.addWidget(theme_box)
+        add('appearance', theme_box)
 
         # ── App Icon (macOS) ──────────────────────────────────────────────────
         if IS_MAC:
@@ -1267,18 +1318,18 @@ class GUIView(QWidget):
             hint = QLabel("Shown in the Dock, Finder and Launchpad.")
             hint.setStyleSheet("font-size: 10px; color: #888888;")
             il.addWidget(hint)
-            layout.addWidget(icon_box)
-        # ── Glass look (macOS Glass theme) ────────────────────────────────────
-        layout.addWidget(self._glass_settings_box())
+            add('appearance', icon_box)
+        # ── Glass look (Glass theme) ──────────────────────────────────────────
+        add('appearance', self._glass_settings_box())
 
         # ── Widgets & Menu Bar (macOS) / Desktop Widgets (Windows) ────────────
         if IS_MAC or IS_WINDOWS:
             self._widgets_group = self._widgets_box()
-            layout.addWidget(self._widgets_group)
+            add('widgets', self._widgets_group)
 
         # ── Homebrew (macOS) ──────────────────────────────────────────────────
         if IS_MAC:
-            layout.addWidget(self._homebrew_box())
+            add('homebrew', self._homebrew_box())
 
         # ── Default View ──────────────────────────────────────────────────────
         view_box = QGroupBox("Default View on Startup")
@@ -1292,7 +1343,7 @@ class GUIView(QWidget):
          else self.rb_gui).setChecked(True)
         vl.addWidget(self.rb_term)
         vl.addWidget(self.rb_gui)
-        layout.addWidget(view_box)
+        add('startup', view_box)
 
         # ── Terminal ──────────────────────────────────────────────────────────
         terminal_box = QGroupBox("Terminal")
@@ -1345,7 +1396,7 @@ class GUIView(QWidget):
         self.cmb_terminal_bg.currentIndexChanged.connect(background_changed)
         self.cmb_terminal_motion.currentIndexChanged.connect(background_changed)
         tbox_l.addLayout(bg_grid)
-        layout.addWidget(terminal_box)
+        add('startup', terminal_box)
 
         # ── Protection & Privacy ──────────────────────────────────────────────
         prot_box = QGroupBox("Protection && Privacy")
@@ -1399,10 +1450,10 @@ class GUIView(QWidget):
                     self.chk_hourly_scan, self.chk_auto_vpn):
             pl.addWidget(chk)
 
-        layout.addWidget(prot_box)
+        add('protection', prot_box)
 
         # ── Notifications ─────────────────────────────────────────────────────
-        layout.addWidget(self._notifications_box())
+        add('notifications', self._notifications_box())
 
         # ── Manage Categories ─────────────────────────────────────────────────
         cat_box = QGroupBox("Manage Categories")
@@ -1420,25 +1471,87 @@ class GUIView(QWidget):
         cat_row.addWidget(btn_add_cat)
         cat_row.addWidget(btn_rm_cat)
         kal.addLayout(cat_row)
-        layout.addWidget(cat_box)
+        add('categories', cat_box)
 
         # ── Delete ST-SoftwareTool ────────────────────────────────────────────
-        layout.addWidget(self._uninstall_box())
+        add('delete', self._uninstall_box())
 
-        layout.addStretch()
+        for key, label in self.SETTINGS_SECTIONS:
+            if key not in self._settings_pages:
+                continue                          # nothing in it on this system (e.g. Homebrew)
+            scroll, lay = self._settings_pages[key]
+            lay.addStretch()
+            self._settings_stack.addWidget(scroll)
+            item = QListWidgetItem(label.replace('&&', '&'))
+            item.setData(Qt.UserRole, key)
+            item.setSizeHint(QSize(200, 34))
+            self._settings_nav.addItem(item)
+        self._settings_nav.currentRowChanged.connect(self._settings_stack.setCurrentIndex)
+        self._settings_nav.setCurrentRow(0)
+        self._settings_search.textChanged.connect(self._search_settings)
 
+        bar = QHBoxLayout()
+        bar.setContentsMargins(10, 4, 10, 10)
+        hint = QLabel("Most settings apply right away; Theme, Startup and Protection settings "
+                      "apply with this button.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("font-size: 10px; color: #888888;")
+        bar.addWidget(hint, 1)
         btn_apply = QPushButton("Apply Changes")
         btn_apply.setObjectName("primaryButton")   # accent-coloured in the glass theme
         btn_apply.setMinimumHeight(32)
+        btn_apply.setMinimumWidth(160)
         btn_apply.clicked.connect(self._apply_settings_btn)
-        layout.addWidget(btn_apply)
+        bar.addWidget(btn_apply)
+        root.addLayout(bar)
+        return outer
 
-        scroll.setWidget(tab)
-        return scroll
+    def show_settings_section(self, key: str) -> None:
+        """Open Settings at a section ('appearance', 'widgets', …)."""
+        for i in range(self._settings_nav.count()):
+            if self._settings_nav.item(i).data(Qt.UserRole) == key:
+                self._settings_nav.setCurrentRow(i)
+                return
+
+    def _search_settings(self, text: str) -> None:
+        """Search box: the sections whose settings mention the words stay in the list; the
+        first one is shown."""
+        from PySide6.QtWidgets import QAbstractButton, QGroupBox as _GB
+        words = [w for w in text.lower().split() if w]
+        first = None
+        hits = 0
+        for i in range(self._settings_nav.count()):
+            item = self._settings_nav.item(i)
+            scroll, _lay = self._settings_pages[item.data(Qt.UserRole)]
+            if words:
+                texts = [item.text()]
+                for w in scroll.widget().findChildren(QWidget):
+                    if isinstance(w, _GB):
+                        texts.append(w.title())
+                    elif isinstance(w, (QLabel, QAbstractButton)):
+                        texts.append(w.text())
+                    elif isinstance(w, QComboBox):
+                        texts += [w.itemText(k) for k in range(min(w.count(), 40))]
+                blob = ' '.join(texts).replace('&&', '&').lower()
+                match = all(word in blob for word in words)
+            else:
+                match = True
+            item.setHidden(not match)
+            if match:
+                hits += 1
+                if first is None:
+                    first = i
+        if first is not None and (self._settings_nav.currentItem() is None
+                                  or self._settings_nav.currentItem().isHidden()):
+            self._settings_nav.setCurrentRow(first)
+        elif first is not None and words:
+            self._settings_nav.setCurrentRow(first)
+        self._settings_found.setText('' if not words else
+                                     (f"Found in {hits} section{'s' if hits != 1 else ''}" if hits
+                                      else "Nothing found — try another word"))
 
     def _glass_settings_box(self) -> QGroupBox:
-        """Gloss / blur sliders for the app window (macOS Glass theme) and, on macOS,
-        the desktop Performance widget. Both update live and are saved right away."""
+        """Gloss / blur sliders for the app window (Glass theme) and the desktop widgets. Both update live and are saved right away."""
         box = QGroupBox("Glass Look")
         grid = QGridLayout(box)
         grid.setHorizontalSpacing(12)
@@ -1508,25 +1621,26 @@ class GUIView(QWidget):
 
         # App window
         gloss, blur = glass.settings_values(self.manager.settings)
-        _heading("App window  —  macOS Glass theme", self._reset_glass)
+        _heading("App window  —  Glass theme", self._reset_glass)
         self.sl_gloss = _slider("Gloss", "glass_gloss", gloss, "Matte", "High shine",
                                 "How shiny buttons, tabs and panels look", self._glass_timer)
         self.sl_blur = _slider("Blur", "glass_blur", blur, "Clear glass", "Fully frosted",
                                "How strongly the desktop behind the window is blurred",
                                self._glass_timer)
-        _hint("Changes show instantly while the macOS Glass theme is active."
-              if native else
-              "Background blur needs macOS. Here the glass theme uses a solid backdrop.")
-        if not native:
+        _hint("Changes show instantly while the Glass theme is active."
+              if native or not IS_WINDOWS else
+              "On Windows the glass shows your desktop wallpaper, frosted — like Windows 11's "
+              "Mica. Changes show instantly while the Glass theme is active.")
+        if not native and not IS_WINDOWS:
             self.sl_blur.setEnabled(False)
 
-        # Desktop Performance widget (macOS only)
+        # Desktop widgets (macOS and Windows)
         self.sl_widget_gloss = self.sl_widget_blur = None
-        if IS_MAC:
+        if IS_MAC or IS_WINDOWS:
             grid.setRowMinimumHeight(row[0], 8)
             row[0] += 1
             wg, wb = glass.widget_values(self.manager.settings)
-            _heading("Desktop widget  —  Performance", self._reset_widget_glass)
+            _heading("Desktop widgets", self._reset_widget_glass)
             self.sl_widget_gloss = _slider(
                 "Gloss", "widget_gloss", wg, "Matte", "High shine",
                 "How shiny the desktop widget's card and bars look", self._widget_glass_timer)
@@ -1534,8 +1648,8 @@ class GUIView(QWidget):
                 "Blur", "widget_blur", wb, "Clear glass", "Fully frosted",
                 "How strongly the wallpaper behind the widget is blurred",
                 self._widget_glass_timer)
-            _hint("Turn the widget on in Device Manager › Performance. "
-                  "It follows your Mac's Light / Dark mode.")
+            _hint("Turn widgets on in Settings › Widgets. They follow "
+                  + ("your Mac's" if IS_MAC else "Windows'") + " Light / Dark mode.")
         return box
 
     def sync_theme_choice(self, theme: str):
@@ -1639,29 +1753,21 @@ class GUIView(QWidget):
                       ('top', 'Busiest apps'), ('system', 'macOS version & uptime'),
                       ('vpn', 'VPN'), ('widgets', 'Widget switch'))
 
-    def _widgets_box(self) -> QGroupBox:
-        from ui.desktop_widgets import KINDS, TITLES
+    def _widgets_box(self) -> QWidget:
+        """Settings › Widgets: one box per part — the desktop widgets, the Performance, Clock
+        and Music & Audio widgets, and (macOS) the menu-bar panel. Every change is saved and
+        applied right away."""
+        from ui.desktop_widgets import KINDS, TITLES, ClockWidget
         s = self.manager.settings
         from ui import widget_settings as ws
-        box = QGroupBox("Widgets && Menu Bar" if IS_MAC else "Desktop Widgets")
-        v = QVBoxLayout(box)
-        v.setSpacing(6)
+        holder = QWidget()
+        outer = QVBoxLayout(holder)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(14)
 
         def commit():
             self._save_settings_quietly()
             self.widgets_changed.emit()
-
-        def heading(text):
-            lbl = QLabel(text)
-            lbl.setStyleSheet("font-weight: 600;")
-            v.addWidget(lbl)
-
-        def flow(checks):
-            row = QHBoxLayout()
-            for c in checks:
-                row.addWidget(c)
-            row.addStretch()
-            v.addLayout(row)
 
         def changed(fn):
             def handler(*_):
@@ -1670,8 +1776,29 @@ class GUIView(QWidget):
                 self.widgets_changed.emit()
             return handler
 
-        heading("Desktop widgets  —  on your desktop, on Apple's widget grid" if IS_MAC else
-                "Desktop widgets  —  on your desktop, below your windows")
+        def group(title, hint=''):
+            box = QGroupBox(title)
+            v = QVBoxLayout(box)
+            v.setSpacing(6)
+            if hint:
+                lbl = QLabel(hint)
+                lbl.setWordWrap(True)
+                lbl.setStyleSheet("font-size: 10px; color: #888888;")
+                v.addWidget(lbl)
+            outer.addWidget(box)
+            return box, v
+
+        def flow(v, widgets):
+            row = QHBoxLayout()
+            for w in widgets:
+                row.addWidget(w)
+            row.addStretch()
+            v.addLayout(row)
+
+        # ── which widgets are on ──
+        _box, v = group("Desktop Widgets",
+                        "On your desktop, on Apple's widget grid, below every window." if IS_MAC else
+                        "On your desktop, below every window. Right-click a widget for its options.")
         self._widget_checks = {}
         on = s.get('widgets_on') or {}
         for kind in KINDS:
@@ -1679,7 +1806,7 @@ class GUIView(QWidget):
             c.setChecked(bool(s.get('perf_widget', False)) if kind == 'performance' else bool(on.get(kind)))
             c.toggled.connect(changed(lambda k=kind, c=c: self._store_widget_on(k, c.isChecked())))
             self._widget_checks[kind] = c
-        flow(self._widget_checks.values())
+        flow(v, self._widget_checks.values())
         self.chk_widget_snap = QCheckBox("Snap widgets to the desktop grid, like Apple's widgets" if IS_MAC
                                          else "Snap widgets to a grid on the desktop")
         self.chk_widget_snap.setChecked(bool(s.get('widget_snap', True)))
@@ -1690,7 +1817,8 @@ class GUIView(QWidget):
         self.chk_widget_lock.toggled.connect(changed(lambda: s.__setitem__('widgets_locked', self.chk_widget_lock.isChecked())))
         v.addWidget(self.chk_widget_lock)
 
-        heading("Performance widget shows")
+        # ── Performance ──
+        _box, v = group("Performance Widget")
         rows = s.get('widget_perf_rows', ['cpu', 'ram', 'gpu', 'ssd'])
         self._perf_row_checks = {}
         for key, label in (('cpu', 'CPU'), ('ram', 'RAM'), ('gpu', 'GPU'), ('ssd', 'SSD')):
@@ -1701,40 +1829,58 @@ class GUIView(QWidget):
         self.chk_widget_net = QCheckBox("Network speed")
         self.chk_widget_net.setChecked(bool(s.get('widget_perf_net', True)))
         self.chk_widget_net.toggled.connect(changed(lambda: s.__setitem__('widget_perf_net', self.chk_widget_net.isChecked())))
-        flow(list(self._perf_row_checks.values()) + [self.chk_widget_net])
-
-        heading("Usage colours  —  the CPU, RAM, GPU and SSD bars"
-                + (" in the widget and the menu-bar panel" if IS_MAC else " in the widget"))
+        lbl = QLabel("Shows:")
+        flow(v, [lbl] + list(self._perf_row_checks.values()) + [self.chk_widget_net])
+        lbl = QLabel("Bar colours" + ("  —  also in the menu-bar panel" if IS_MAC else ""))
+        lbl.setStyleSheet("font-weight: 600;")
+        v.addWidget(lbl)
         v.addLayout(ws.usage_colors_row(s, commit))
 
-        heading("Clock widget")
-        self.rb_clock_digital = QRadioButton("Digital")
-        self.rb_clock_analog = QRadioButton("Analog")
-        bg = QButtonGroup(box)
-        for rb in (self.rb_clock_digital, self.rb_clock_analog):
-            bg.addButton(rb)
-        (self.rb_clock_analog if s.get('widget_clock_style') == 'analog' else self.rb_clock_digital).setChecked(True)
-        self.rb_clock_analog.toggled.connect(changed(lambda: s.__setitem__(
-            'widget_clock_style', 'analog' if self.rb_clock_analog.isChecked() else 'digital')))
+        # ── Clock ──
+        _box, v = group("Clock Widget")
+        look_row = QHBoxLayout()
+        look_row.addWidget(QLabel("Look"))
+        self.cmb_clock_look = QComboBox()
+        for key, label in ClockWidget.LOOKS:
+            self.cmb_clock_look.addItem(label, key)
+        self.cmb_clock_look.setCurrentIndex(max(0, self.cmb_clock_look.findData(s.get('widget_clock_style', 'digital'))))
+        self.cmb_clock_look.setToolTip("How the clock looks — Digital, Bold ring, Flip, Neon, Retro LCD, "
+                                       "Minimal, In words, Dots or Analog")
+        self.cmb_clock_look.currentIndexChanged.connect(changed(lambda: s.__setitem__(
+            'widget_clock_style', self.cmb_clock_look.currentData())))
+        look_row.addWidget(self.cmb_clock_look)
         self.chk_clock_seconds = QCheckBox("Seconds")
         self.chk_clock_seconds.setChecked(bool(s.get('widget_clock_seconds', False)))
         self.chk_clock_seconds.toggled.connect(changed(lambda: s.__setitem__('widget_clock_seconds', self.chk_clock_seconds.isChecked())))
         self.chk_clock_24h = QCheckBox("24-hour")
         self.chk_clock_24h.setChecked(bool(s.get('widget_clock_24h', True)))
         self.chk_clock_24h.toggled.connect(changed(lambda: s.__setitem__('widget_clock_24h', self.chk_clock_24h.isChecked())))
-        flow([self.rb_clock_digital, self.rb_clock_analog, self.chk_clock_seconds, self.chk_clock_24h])
+        look_row.addSpacing(10)
+        look_row.addWidget(self.chk_clock_seconds)
+        look_row.addWidget(self.chk_clock_24h)
+        look_row.addStretch()
+        v.addLayout(look_row)
         for row in ws.clock_rows(s, commit):
             v.addLayout(row)
 
-        heading("Music & Audio widget")
+        # ── Music & Audio ──
+        _box, v = group("Music && Audio Widget",
+                        "Works with Apple Music and Spotify (macOS asks once to let ST-SoftwareTool "
+                        "control them). For players in a browser, like SoundCloud, its buttons act "
+                        "as media keys." if IS_MAC else
+                        "Shows what Windows' media controls show — Spotify, YouTube or SoundCloud "
+                        "in your browser, Media Player and more — and controls it.")
         v.addLayout(ws.music_cover_row(s, commit))
 
+        # ── menu-bar panel (macOS) ──
         if IS_MAC:
-            heading("Menu-bar panel")
+            _box, v = group("Menu-Bar Panel", "What opens when you click ST's icon in the menu bar.")
             v.addLayout(ws.panel_theme_row(s, commit))
             shown = s.get('popup_sections') or [k for k, _ in self.POPUP_SECTIONS]
             self._popup_checks = {}
             grid = QGridLayout()
+            lbl = QLabel("Shows:")
+            v.addWidget(lbl)
             for i, (key, label) in enumerate(self.POPUP_SECTIONS):
                 c = QCheckBox(label.replace('&', '&&'))         # a lone & would underline a letter
                 c.setChecked(key in shown)
@@ -1742,15 +1888,7 @@ class GUIView(QWidget):
                 self._popup_checks[key] = c
                 grid.addWidget(c, i // 3, i % 3)
             v.addLayout(grid)
-        hint = QLabel("Music & Audio works with Apple Music and Spotify (macOS asks once to let "
-                      "ST-SoftwareTool control them). For players in a browser, like SoundCloud, "
-                      "its buttons act as media keys." if IS_MAC else
-                      "Music & Audio shows what Windows' media controls show — Spotify, YouTube "
-                      "or SoundCloud in your browser, Media Player and more — and controls it.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("font-size: 10px;")
-        v.addWidget(hint)
-        return box
+        return holder
 
     def _notifications_box(self) -> QGroupBox:
         """Which popups ST shows, and the temperature limit. Saved as soon as it changes
@@ -1870,14 +2008,11 @@ class GUIView(QWidget):
             c.blockSignals(False)
 
     def show_widget_settings(self):
-        """Open Settings scrolled to Widgets & Menu Bar."""
+        """Open Settings at Widgets (& Menu Bar)."""
         for i in range(self.tabs.count()):
             if self.tabs.tabText(i) == "Settings":
                 self.tabs.setCurrentIndex(i)
-                scroll = self.tabs.widget(i)
-                box = getattr(self, '_widgets_group', None)
-                if box is not None and hasattr(scroll, 'ensureWidgetVisible'):
-                    QTimer.singleShot(50, lambda: scroll.ensureWidgetVisible(box, 0, 40))
+                self.show_settings_section('widgets')
                 break
 
     def _homebrew_box(self) -> QGroupBox:

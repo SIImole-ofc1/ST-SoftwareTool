@@ -56,7 +56,7 @@ Window control:
   >_/gui:on_[False]                   Return to terminal mode
 
 Themes  (1 = Dark B&G · 2 = Dark B&W · 3 = Light · 4 = High Contrast · 5 = Classic
-         6 = macOS Glass):
+         6 = Glass):
   >_/look=gui:theme_1  through  >_/look=gui:theme_6
 
 Homebrew (macOS):
@@ -405,7 +405,7 @@ class CommandProcessor:
             self.manager.save()
             names = {"dark": "Dark B&G", "dark_bw": "Dark B&W",
                      "light": "Light", "hc": "High Contrast", "win95": "Classic",
-                     "glass": "macOS Glass"}
+                     "glass": "Glass"}
             return CommandResult(True, f"Theme set: {names[t]}", action=f"theme_{t}")
 
         return CommandResult(
