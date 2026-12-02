@@ -6,6 +6,15 @@ name: Build macOS app (.dmg)
 #   in-app updater and the website download them from
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and attach to, e.g. v1.22.29 (empty: a test build of this branch)'
+        required: false
+        default: ''
+      upload:
+        description: 'Attach the tested .dmg files to that release (for when the release trigger is stuck)'
+        type: boolean
+        default: false
   release:
     types: [published]
   push:
@@ -42,6 +51,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -63,14 +74,14 @@ jobs:
 
       - name: Read app version
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}  # via env, never pasted into the script
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}  # via env, never pasted into the script
         run: |
           VERSION=$(python -c "import re; print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('core/updater.py', encoding='utf-8-sig').read()).group(1))")
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "Building ST-SoftwareTool $VERSION for ${{ matrix.arch }}"
           # A release must contain its own version bump, otherwise Macs would be offered
           # the same "update" forever.
-          if [ "${{ github.event_name }}" = "release" ]; then
+          if [ -n "$RELEASE_TAG" ]; then
             tag="$RELEASE_TAG"
             if [ "v$VERSION" != "$tag" ]; then
               echo "::error::Code says $VERSION but the release tag is $tag"
@@ -354,8 +365,8 @@ jobs:
           retention-days: 14
 
       - name: Attach to GitHub release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.upload && inputs.tag != '')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: gh release upload "$RELEASE_TAG" "build/$DMG_NAME" --clobber
