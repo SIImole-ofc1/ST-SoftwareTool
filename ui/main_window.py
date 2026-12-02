@@ -765,22 +765,34 @@ class MainWindow(QMainWindow):
                 and self.manager.settings.get("theme") == glass.THEME_KEY:
             self._backdrop.refresh_radius()      # macOS may have rebuilt the blur
 
+    def paint_glass_backdrop(self, p, widget) -> bool:
+        """Windows Glass: paint the window's backdrop — the desktop wallpaper, frosted, and the
+        tint — for the area of `widget` (this window or something inside it), in its own
+        coordinates. Used by the window itself and by anything drawn over it that must look
+        the same (the tab switch animation). False when Windows Glass is off."""
+        if not self._win_glass:
+            return False
+        from PySide6.QtCore import QPoint, QRect, QRectF
+        from PySide6.QtGui import QLinearGradient
+        from ui import win_glass
+        gloss, blur = glass.settings_values(self.manager.settings)
+        rect = QRectF(widget.rect())
+        win_glass.paint(p, QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size()), rect,
+                        0.35 + 0.65 * glass.frost(blur))
+        top, bottom = glass.window_tint(gloss, blur)
+        off = widget.mapTo(self, QPoint(0, 0)) if widget is not self else QPoint(0, 0)
+        grad = QLinearGradient(0, -off.y(), 0, self.height() - off.y())   # the window's gradient
+        grad.setColorAt(0, top)
+        grad.setColorAt(1, bottom)
+        p.fillRect(rect, grad)
+        return True
+
     def paintEvent(self, event):
         if self._win_glass:
             # Windows Glass: the desktop wallpaper behind the window, frosted, then the tint
-            from PySide6.QtCore import QRect, QRectF
-            from PySide6.QtGui import QLinearGradient, QPainter
-            from ui import win_glass
-            gloss, blur = glass.settings_values(self.manager.settings)
+            from PySide6.QtGui import QPainter
             p = QPainter(self)
-            rect = QRectF(self.rect())
-            win_glass.paint(p, QRect(self.mapToGlobal(self.rect().topLeft()), self.size()), rect,
-                            0.35 + 0.65 * glass.frost(blur))
-            top, bottom = glass.window_tint(gloss, blur)
-            grad = QLinearGradient(0, 0, 0, rect.height())
-            grad.setColorAt(0, top)
-            grad.setColorAt(1, bottom)
-            p.fillRect(rect, grad)
+            self.paint_glass_backdrop(p, self)
             p.end()
         super().paintEvent(event)
 

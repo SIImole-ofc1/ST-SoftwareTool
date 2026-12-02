@@ -207,6 +207,26 @@ def _smoke_test(app, window, seconds: float) -> None:
             print(f"SMOKE windows glass painted={window._win_glass}", flush=True)
             if not window._win_glass:
                 errors.append("Windows Glass theme: the frosted backdrop is not painted")
+            # switching tabs: the animation's cover must be painted all over (glass) — pixels
+            # left transparent show as black on Windows (the black flash between tabs)
+            from PySide6.QtGui import QImage, QPainter
+            from ui import nav_fx
+            fx = getattr(gui.tabs, '_st_nav', None)
+            if fx is not None:
+                cover = fx.cover
+                cover.resize(max(cover.width(), 300), max(cover.height(), 200))
+                cover.new = gui.tabs.currentWidget().grab()
+                cover.old, cover.t, cover.dx = None, 0.3, 10.0
+                img = QImage(cover.size(), QImage.Format_ARGB32_Premultiplied)
+                img.fill(0)
+                cover.render(img)
+                see_through = sum(1 for y in range(0, img.height(), 7) for x in range(0, img.width(), 7)
+                                  if img.pixelColor(x, y).alpha() < 250)
+                cover.old = cover.new = None
+                print(f"SMOKE windows tab switch see_through_pixels={see_through}", flush=True)
+                if see_through:
+                    errors.append("Windows Glass: switching tabs would flash black (the animation "
+                                  "leaves pixels unpainted)")
 
     def visit_tabs():
         check_glass()
