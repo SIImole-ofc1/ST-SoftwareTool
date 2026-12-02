@@ -1,8 +1,10 @@
 name: Auto-update website version
 
+# "released": a release is published as the latest, or a pre-release is turned into one.
+# Not on pre-releases: the label must only change once the downloads serve that version.
 on:
   release:
-    types: [published]
+    types: [released]
 
 jobs:
   update-version:
