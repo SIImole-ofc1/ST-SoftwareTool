@@ -394,23 +394,84 @@ def _smoke_test(app, window, seconds: float) -> None:
             window.setGeometry(saved)
         QTimer.singleShot(1500, capture)
 
+    # Windows: the four desktop widgets — shown, tool windows (no taskbar button) kept below
+    # the app's own window — and the Music & Audio helper (Windows' media controls + volume)
+    def check_widgets_windows():
+        import ctypes
+        from PySide6.QtGui import QGuiApplication
+        from core import media, media_win
+        from ui.desktop_widgets import KINDS
+        for kind in KINDS:
+            window._set_widget(kind, True)
+        app.processEvents()
+        user32 = ctypes.windll.user32
+        user32.GetWindow.restype = ctypes.c_void_p
+        user32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+
+        def below(low, high):            # is `low` further down the z-order than `high`?
+            h = user32.GetWindow(high, 2)          # GW_HWNDNEXT
+            for _ in range(20000):
+                if not h:
+                    return False
+                if h == low:
+                    return True
+                h = user32.GetWindow(h, 2)
+            return False
+        window.showNormal()
+        window.raise_()
+        app.processEvents()
+        main_hwnd = int(window.winId())
+        for kind in KINDS:
+            w = window._widgets.get(kind)
+            if w is None:
+                errors.append(f"Windows desktop widget '{kind}' did not open")
+                continue
+            hwnd = int(w.winId())
+            shown = w.isVisible() and not w.grab().isNull()
+            on_screen = QGuiApplication.screenAt(w.geometry().center()) is not None
+            toolwin = bool(user32.GetWindowLongW(hwnd, -20) & 0x80)     # WS_EX_TOOLWINDOW
+            under_app = below(hwnd, main_hwnd)
+            print(f"SMOKE windows widget {kind} shown={shown} on_screen={on_screen} "
+                  f"no_taskbar_button={toolwin} below_app_window={under_app} "
+                  f"pos={w.pos().toTuple()}", flush=True)
+            if not (shown and on_screen and toolwin and under_app):
+                errors.append(f"Windows desktop widget '{kind}': shown={shown} on_screen={on_screen} "
+                              f"no_taskbar_button={toolwin} below_app_window={under_app}")
+            elif shots_dir:
+                w.grab().save(os.path.join(shots_dir, f"widget-{kind}.png"))
+        info = media_win.helper_info()
+        np, vol = media.now_playing(), media.volume()
+        print(f"SMOKE windows music helper running={info.get('running')} media={info.get('media')} "
+              f"audio={info.get('audio')} error={info.get('error')!r} now_playing={np.get('state')} "
+              f"volume={vol}", flush=True)
+        if not info.get('running'):
+            errors.append("Music & Audio: the Windows media helper did not start")
+        for kind in KINDS:
+            window._set_widget(kind, False)
+
     # The menu-bar popup: open it as a click on the ST logo would, and screenshot it
     def check_popup():
         import subprocess
-        window._toggle_popup()
-        popup = window._popup
-        print(f"SMOKE popup visible={popup.isVisible()} at={popup.geometry().getRect()} "
-              f"icon={window._tray.geometry().getRect()}", flush=True)
-        if not popup.isVisible():
-            errors.append("Menu-bar popup did not open")
+        window._toggle_popup()          # with another app in front it opens once ST is in front
+
+        def verify():
+            popup = window._popup
+            print(f"SMOKE popup visible={popup.isVisible()} at={popup.geometry().getRect()} "
+                  f"icon={window._tray.geometry().getRect()} theme={popup._theme_key} "
+                  f"menubar_icon_template={window._tray.icon().isMask()}", flush=True)
+            if not popup.isVisible():
+                errors.append("Menu-bar popup did not open")
 
         def capture():   # once macOS has drawn it
+            popup = window._popup
             if shots_dir:
                 popup.grab().save(os.path.join(shots_dir, "menubar-popup.png"))
                 subprocess.run(['screencapture', '-x',
                                 os.path.join(shots_dir, 'desktop-with-popup.png')], timeout=20)
             popup.hide()
-        QTimer.singleShot(1200, capture)
+        QTimer.singleShot(800, verify)
+        QTimer.singleShot(1600, capture)
 
     # Closing the window (what the red button does) must keep the app in the menu bar with the
     # widget, without a Dock icon; opening the app again must bring the window back.
@@ -481,6 +542,9 @@ def _smoke_test(app, window, seconds: float) -> None:
             check_widget()
             QTimer.singleShot(3000, popup_then_background)
         QTimer.singleShot(4000, widget_then_popup)
+
+    if sys.platform == "win32":
+        QTimer.singleShot(5000, check_widgets_windows)
 
     QTimer.singleShot(1500, visit_tabs)
     if shots_dir:

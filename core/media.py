@@ -1,4 +1,7 @@
-"""Now playing, playback controls and volume for the Music & Audio desktop widget (macOS).
+"""Now playing, playback controls and volume for the Music & Audio desktop widget.
+
+Windows: core/media_win.py (Windows' own media controls and Core Audio). The rest of this
+module is macOS.
 
 Main source: macOS's own Now Playing — the same one Control Center shows — so it covers every
 player: Apple Music, Spotify, YouTube / SoundCloud / … in Safari, Chrome or Firefox, VLC and
@@ -22,7 +25,7 @@ import time
 import urllib.request
 from typing import Optional
 
-from core.osinfo import IS_MAC
+from core.osinfo import IS_MAC, IS_WINDOWS
 
 PLAYERS = (('Music', 'Apple Music'), ('Spotify', 'Spotify'))
 _ART_DIR = os.path.join(tempfile.gettempdir(), 'st-nowplaying')
@@ -163,6 +166,9 @@ close access f''', timeout=6)
 def now_playing() -> dict:
     """What's playing: {app, label, state, title, artist, album, duration, position, artwork}
     or {state: 'none'} / {state: 'denied', app} when macOS hasn't allowed control yet."""
+    if IS_WINDOWS:
+        from core import media_win
+        return media_win.now_playing()
     if not IS_MAC:
         return {'state': 'none'}
     system = _helper('get')
@@ -198,6 +204,9 @@ def now_playing() -> dict:
 
 def control(action: str, app: Optional[str] = None) -> bool:
     """action: playpause / next / previous. Goes to the app, or to the media keys."""
+    if IS_WINDOWS:
+        from core import media_win
+        return media_win.control(action)
     if not IS_MAC:
         return False
     sent = _helper(action)
@@ -216,6 +225,9 @@ def control(action: str, app: Optional[str] = None) -> bool:
 
 def volume() -> tuple:
     """(output volume 0–100, muted)."""
+    if IS_WINDOWS:
+        from core import media_win
+        return media_win.volume()
     if not IS_MAC:
         return 0, False
     try:
@@ -228,13 +240,19 @@ def volume() -> tuple:
 
 
 def set_volume(level: int) -> None:
-    if IS_MAC:
+    if IS_WINDOWS:
+        from core import media_win
+        media_win.set_volume(level)
+    elif IS_MAC:
         level = max(0, min(100, int(level)))
         _osa(f'set volume output volume {level} without output muted')
 
 
 def toggle_mute() -> None:
-    if IS_MAC:
+    if IS_WINDOWS:
+        from core import media_win
+        media_win.toggle_mute()
+    elif IS_MAC:
         _osa('set volume output muted (not (output muted of (get volume settings)))')
 
 
@@ -244,7 +262,10 @@ _KEYS = {'playpause': 16, 'next': 17, 'previous': 18}        # NX_KEYTYPE_PLAY /
 
 
 def accessibility_allowed() -> bool:
-    """Sending media keys needs Privacy & Security › Accessibility for ST-SoftwareTool."""
+    """Sending media keys needs Privacy & Security › Accessibility for ST-SoftwareTool (macOS;
+    Windows needs no permission)."""
+    if not IS_MAC:
+        return True
     try:
         ax = ctypes.cdll.LoadLibrary(
             '/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices')
@@ -256,6 +277,9 @@ def accessibility_allowed() -> bool:
 
 def media_key(action: str) -> bool:
     """Press and release a media key, like the keyboard's ⏯ ⏭ ⏮."""
+    if IS_WINDOWS:
+        from core import media_win
+        return media_win.media_key(action)
     from core import mac_appkit as ak
     try:
         cg = ctypes.cdll.LoadLibrary(

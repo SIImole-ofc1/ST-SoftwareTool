@@ -21,8 +21,8 @@ import os
 import subprocess
 import time
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QPainter, QPainterPath, QPixmap
 
 from core import mac_appkit, vault
 from core.osinfo import mac_app_bundle
@@ -123,6 +123,122 @@ def resolve(choice: str, settings: dict | None = None) -> str:
     if choice in SPECIALS and settings is not None and special_unlocked(settings, choice):
         return choice
     return 'dark' if system_wants_dark() else 'light'
+
+
+def current_style(settings: dict) -> str:
+    """The icon style in effect for the choice in Settings › App Icon."""
+    return resolve(settings.get('app_icon', 'auto'), settings)
+
+
+def _body(img: QImage, extra: float = 0.0) -> QImage:
+    """The rounded square of an icon on Apple's grid (824 of 1024), without the margin and
+    shadow around it; `extra` cuts a little more off each side."""
+    s = img.width()
+    inset = round(s * (100 / 1024 + extra))
+    return img.copy(QRect(inset, inset, s - 2 * inset, s - 2 * inset))
+
+
+def logo_pixmap(settings: dict, size: int = 18, dpr: float = 2.0) -> QPixmap:
+    """The chosen app icon as a small rounded logo (the Performance widget's and the menu-bar
+    panel's header). A null pixmap if the picture can't be read."""
+    raw = icon_data(current_style(settings), settings)
+    img = QImage()
+    if not raw or not img.loadFromData(raw):
+        return QPixmap()
+    px = round(size * dpr)
+    body = _body(img).scaled(px, px, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return _rounded(body, px, dpr)
+
+
+def cover_pixmap(style: str, settings: dict, size: int = 160) -> QPixmap:
+    """An app icon's picture as a square cover (the Music & Audio widget rounds it itself)."""
+    raw = icon_data(style, settings)
+    img = QImage()
+    if not raw or not img.loadFromData(raw):
+        return QPixmap()
+    return QPixmap.fromImage(_body(img).scaled(size, size, Qt.IgnoreAspectRatio,
+                                               Qt.SmoothTransformation))
+
+
+def _rounded(img: QImage, px: int, dpr: float) -> QPixmap:
+    out = QImage(px, px, QImage.Format_ARGB32_Premultiplied)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(0, 0, px, px, px * 0.225, px * 0.225)
+    p.setClipPath(path)
+    p.drawImage(0, 0, img)
+    p.end()
+    pm = QPixmap.fromImage(out)
+    pm.setDevicePixelRatio(dpr)
+    return pm
+
+
+# Menu-bar icon: macOS draws menu-bar icons as one-colour shapes ("template" images) that it
+# tints black or white for the menu bar. The ST logos and the SIImole star become such a shape
+# (the part of the icon that stands out from its background); the special icons are pictures,
+# so the menu bar shows them as a small coloured icon.
+_TEMPLATE_FROM = {'light': 'dark', 'dark': 'dark', 'siimole': 'siimole'}   # Light: the same ST shape
+_menubar_cache: dict = {}
+
+
+def _template_shape(img: QImage, lo: float, bold: int, n: int = 80) -> QImage:
+    body = _body(img.convertToFormat(QImage.Format_ARGB32), 40 / 1024).scaled(
+        n, n, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    lum = [[QColor(body.pixel(x, y)).lightnessF() for x in range(n)] for y in range(n)]
+    ring = sorted(lum[y][x] for y in range(n) for x in range(n) if min(x, y, n - 1 - x, n - 1 - y) < 4)
+    bg = ring[len(ring) // 2]                      # the icon's own background
+    diff = [[abs(lum[y][x] - bg) for x in range(n)] for y in range(n)]
+    flat = sorted(v for row in diff for v in row)
+    top = flat[int(len(flat) * 0.98)] or 1.0
+    alpha = [[0 if d / top < lo else min(255, round(255 * (d / top - lo) / 0.35)) for d in row]
+             for row in diff]
+    for _ in range(bold):                          # thicken thin strokes by a pixel
+        src = alpha
+        alpha = [[max(src[yy][xx] for yy in range(max(0, y - 1), min(n, y + 2))
+                      for xx in range(max(0, x - 1), min(n, x + 2))) for x in range(n)] for y in range(n)]
+    xs = [x for y in range(n) for x in range(n) if alpha[y][x] > 40]
+    ys = [y for y in range(n) for x in range(n) if alpha[y][x] > 40]
+    out = QImage(n, n, QImage.Format_ARGB32)
+    out.fill(Qt.transparent)
+    for y in range(n):
+        for x in range(n):
+            if alpha[y][x]:
+                out.setPixelColor(x, y, QColor(0, 0, 0, alpha[y][x]))
+    if xs:                                         # crop to the shape: it fills the slot
+        side = max(max(xs) - min(xs), max(ys) - min(ys)) + 4
+        cx, cy = (min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2
+        out = out.copy(QRect(cx - side // 2, cy - side // 2, side, side))
+    return out
+
+
+def menubar_icon(settings: dict) -> QIcon:
+    """The menu-bar icon for the chosen app icon (see above). An empty QIcon if unreadable."""
+    style = current_style(settings)
+    if style in _menubar_cache:
+        return _menubar_cache[style]
+    icon = QIcon()
+    source = _TEMPLATE_FROM.get(style)
+    raw = icon_data(source or style, settings)
+    img = QImage()
+    if raw and img.loadFromData(raw):
+        if source:
+            shape = _template_shape(img, lo=0.18 if style == 'siimole' else 0.30,
+                                    bold=1 if style == 'siimole' else 0)
+            for px in (18, 36):
+                pm = QPixmap.fromImage(shape.scaled(px, px, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                pm.setDevicePixelRatio(px / 18)
+                icon.addPixmap(pm)
+            icon.setIsMask(True)                   # macOS: a template image
+        else:
+            for px in (16, 32):
+                pm = _rounded(_body(img).scaled(px, px, Qt.IgnoreAspectRatio, Qt.SmoothTransformation),
+                              px, px / 16)
+                icon.addPixmap(pm)
+    if not icon.isNull():
+        _menubar_cache[style] = icon
+    return icon
 
 
 def _custom_icon_present(bundle: str) -> bool:

@@ -93,12 +93,21 @@ class DetailsPanel(QWidget):
 
     # ── drawing ───────────────────────────────────────────────────────────────
 
+    theme = None            # the menu-bar panel's theme colours (ui/panel_theme.py), or None
+
+    def set_theme(self, palette) -> None:
+        self.theme = palette
+        self.update()
+
     def paintEvent(self, _event) -> None:
         dark = is_dark()
         self._text = QColor('#f5f5f7') if dark else QColor('#1d1d1f')
         self._sub = QColor(235, 235, 245, 150) if dark else QColor(60, 60, 67, 160)
         self._line = QColor(255, 255, 255, 22) if dark else QColor(0, 0, 0, 20)
         self._track = QColor(255, 255, 255, 30) if dark else QColor(0, 0, 0, 22)
+        if self.theme is not None:
+            t = self.theme
+            self._text, self._sub, self._line, self._track = t['text'], t['sub'], t['line'], t['track']
         base = QFont(self.font())
         self._f_head = QFont(base)
         self._f_head.setPointSizeF(10.5)

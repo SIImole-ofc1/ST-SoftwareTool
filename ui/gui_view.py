@@ -614,14 +614,14 @@ class GUIView(QWidget):
             layout.addWidget(msg)
             return tab
 
-        if IS_MAC:
+        if IS_MAC or IS_WINDOWS:
             top = QHBoxLayout()
             self._widget_check = QCheckBox("Show as a widget on the desktop")
             self._widget_check.setToolTip(
-                "A live Performance widget that sits on your desktop behind your windows, "
-                "on every Space.\nIt shows while ST-SoftwareTool is running — turn on "
-                "\"Keep ST-SoftwareTool running in the background\" in Settings to keep it "
-                "after closing this window.")
+                "A live Performance widget that sits on your desktop behind your windows"
+                + (", on every Space" if IS_MAC else "") + ".\nIt stays while ST-SoftwareTool "
+                "runs — also after you close this window" + (" (ST keeps running in the menu bar)."
+                                                              if IS_MAC else " (ST keeps running in the tray)."))
             self._widget_check.setChecked(bool(self.manager.settings.get('perf_widget', False)))
             self._widget_check.toggled.connect(self.perf_widget_toggled.emit)
             top.addWidget(self._widget_check)
@@ -1271,8 +1271,8 @@ class GUIView(QWidget):
         # ── Glass look (macOS Glass theme) ────────────────────────────────────
         layout.addWidget(self._glass_settings_box())
 
-        # ── Widgets & Menu Bar (macOS) ────────────────────────────────────────
-        if IS_MAC:
+        # ── Widgets & Menu Bar (macOS) / Desktop Widgets (Windows) ────────────
+        if IS_MAC or IS_WINDOWS:
             self._widgets_group = self._widgets_box()
             layout.addWidget(self._widgets_group)
 
@@ -1642,9 +1642,14 @@ class GUIView(QWidget):
     def _widgets_box(self) -> QGroupBox:
         from ui.desktop_widgets import KINDS, TITLES
         s = self.manager.settings
-        box = QGroupBox("Widgets && Menu Bar")
+        from ui import widget_settings as ws
+        box = QGroupBox("Widgets && Menu Bar" if IS_MAC else "Desktop Widgets")
         v = QVBoxLayout(box)
         v.setSpacing(6)
+
+        def commit():
+            self._save_settings_quietly()
+            self.widgets_changed.emit()
 
         def heading(text):
             lbl = QLabel(text)
@@ -1665,16 +1670,18 @@ class GUIView(QWidget):
                 self.widgets_changed.emit()
             return handler
 
-        heading("Desktop widgets  —  on your desktop, on Apple's widget grid")
+        heading("Desktop widgets  —  on your desktop, on Apple's widget grid" if IS_MAC else
+                "Desktop widgets  —  on your desktop, below your windows")
         self._widget_checks = {}
         on = s.get('widgets_on') or {}
         for kind in KINDS:
-            c = QCheckBox(TITLES[kind])
+            c = QCheckBox(TITLES[kind].replace('&', '&&'))  # "Music & Audio", not "Music _Audio"
             c.setChecked(bool(s.get('perf_widget', False)) if kind == 'performance' else bool(on.get(kind)))
             c.toggled.connect(changed(lambda k=kind, c=c: self._store_widget_on(k, c.isChecked())))
             self._widget_checks[kind] = c
         flow(self._widget_checks.values())
-        self.chk_widget_snap = QCheckBox("Snap widgets to the desktop grid, like Apple's widgets")
+        self.chk_widget_snap = QCheckBox("Snap widgets to the desktop grid, like Apple's widgets" if IS_MAC
+                                         else "Snap widgets to a grid on the desktop")
         self.chk_widget_snap.setChecked(bool(s.get('widget_snap', True)))
         self.chk_widget_snap.toggled.connect(changed(lambda: s.__setitem__('widget_snap', self.chk_widget_snap.isChecked())))
         v.addWidget(self.chk_widget_snap)
@@ -1696,6 +1703,10 @@ class GUIView(QWidget):
         self.chk_widget_net.toggled.connect(changed(lambda: s.__setitem__('widget_perf_net', self.chk_widget_net.isChecked())))
         flow(list(self._perf_row_checks.values()) + [self.chk_widget_net])
 
+        heading("Usage colours  —  the CPU, RAM, GPU and SSD bars"
+                + (" in the widget and the menu-bar panel" if IS_MAC else " in the widget"))
+        v.addLayout(ws.usage_colors_row(s, commit))
+
         heading("Clock widget")
         self.rb_clock_digital = QRadioButton("Digital")
         self.rb_clock_analog = QRadioButton("Analog")
@@ -1712,21 +1723,30 @@ class GUIView(QWidget):
         self.chk_clock_24h.setChecked(bool(s.get('widget_clock_24h', True)))
         self.chk_clock_24h.toggled.connect(changed(lambda: s.__setitem__('widget_clock_24h', self.chk_clock_24h.isChecked())))
         flow([self.rb_clock_digital, self.rb_clock_analog, self.chk_clock_seconds, self.chk_clock_24h])
+        for row in ws.clock_rows(s, commit):
+            v.addLayout(row)
 
-        heading("Menu-bar popup shows")
-        shown = s.get('popup_sections') or [k for k, _ in self.POPUP_SECTIONS]
-        self._popup_checks = {}
-        grid = QGridLayout()
-        for i, (key, label) in enumerate(self.POPUP_SECTIONS):
-            c = QCheckBox(label)
-            c.setChecked(key in shown)
-            c.toggled.connect(changed(self._store_popup_sections))
-            self._popup_checks[key] = c
-            grid.addWidget(c, i // 3, i % 3)
-        v.addLayout(grid)
+        heading("Music & Audio widget")
+        v.addLayout(ws.music_cover_row(s, commit))
+
+        if IS_MAC:
+            heading("Menu-bar panel")
+            v.addLayout(ws.panel_theme_row(s, commit))
+            shown = s.get('popup_sections') or [k for k, _ in self.POPUP_SECTIONS]
+            self._popup_checks = {}
+            grid = QGridLayout()
+            for i, (key, label) in enumerate(self.POPUP_SECTIONS):
+                c = QCheckBox(label.replace('&', '&&'))         # a lone & would underline a letter
+                c.setChecked(key in shown)
+                c.toggled.connect(changed(self._store_popup_sections))
+                self._popup_checks[key] = c
+                grid.addWidget(c, i // 3, i % 3)
+            v.addLayout(grid)
         hint = QLabel("Music & Audio works with Apple Music and Spotify (macOS asks once to let "
                       "ST-SoftwareTool control them). For players in a browser, like SoundCloud, "
-                      "its buttons act as media keys.")
+                      "its buttons act as media keys." if IS_MAC else
+                      "Music & Audio shows what Windows' media controls show — Spotify, YouTube "
+                      "or SoundCloud in your browser, Media Player and more — and controls it.")
         hint.setWordWrap(True)
         hint.setStyleSheet("font-size: 10px;")
         v.addWidget(hint)

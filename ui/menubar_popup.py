@@ -3,32 +3,44 @@
 Shows live performance, more system details (cores, memory, disk, network, battery, busiest
 apps), the VPN state with a connect button, the desktop-widget switch and Open / Quit. Closes
 again when the user clicks anywhere else.
+
+It is a panel that takes the keyboard focus, not a Qt popup: while ST's window is closed ST
+has no Dock icon, and macOS takes the front away from such an app a moment later unless one
+of its windows has the focus — which closed a popup right after it opened (it took a second
+click). It closes itself: a click outside it (in another app, on the desktop or in another ST
+window), Esc, or a click on the menu-bar icon.
 """
 from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLabel, QPushButton,
+                               QVBoxLayout, QWidget)
 
 from ui.async_call import call_async
-from ui.perf_widget import PerfPanel, is_dark
+from ui.perf_widget import PerfPanel
 from ui.popup_details import DetailsPanel
-
-_RADIUS = 16
-
 
 class MenuBarPopup(QWidget):
     open_app       = Signal()
     quit_app       = Signal()
     widget_toggled = Signal(bool)
     vpn_clicked    = Signal()
+    closed         = Signal()
 
     def __init__(self, version: str):
-        super().__init__(None, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint
+                         | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)   # hidden by us, not behind our back
+        self.setAttribute(Qt.WA_QuitOnClose, False)
+        QApplication.instance().applicationStateChanged.connect(self._app_state)
         self.closed_at = 0.0      # when it last closed (a click on the menu-bar icon closes it)
+        self._theme_key = 'auto'  # Settings › Widgets & Menu Bar › Menu-bar panel theme
+        self._pal = None
+        self._backdrop = None     # the Glass theme's native blur (made when first needed)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 8, 10, 12)
@@ -91,6 +103,28 @@ class MenuBarPopup(QWidget):
 
     # ── what's shown (Settings › Widgets & Menu Bar) ───────────────────────────
 
+    def set_theme(self, key: str) -> None:
+        """A theme from ui/panel_theme.py (Automatic, Glass, Dark, Light, Classic, …)."""
+        from ui import panel_theme
+        self._theme_key = key if key in panel_theme.KEYS else 'auto'
+        self._apply_style()
+        if self.isVisible():
+            self._apply_backdrop()
+
+    def _apply_backdrop(self) -> None:
+        from core import mac_appkit
+        from core.osinfo import IS_MAC
+        if not IS_MAC or QGuiApplication.platformName() != 'cocoa':
+            return                       # the native blur needs a real macOS window
+        want = bool(self._pal and self._pal['blur'])
+        if want and self._backdrop is None:
+            from ui.glass import rounded_mask_png
+            r = self._pal['radius']
+            self._backdrop = mac_appkit.BlurBackdrop(material='hud', mask_png=rounded_mask_png(r),
+                                                     cap_inset=r + 1)
+        if self._backdrop is not None and self._backdrop.attach(int(self.winId())):
+            self._backdrop.update(want, 0.85, dark=None)
+
     def apply_sections(self, settings: dict) -> None:
         keys = settings.get('popup_sections')
         on = (lambda k: True) if not keys else (lambda k: k in keys)
@@ -139,16 +173,40 @@ class MenuBarPopup(QWidget):
         self.move(QPoint(x, y))
         self.show()
         self.raise_()
+        self.activateWindow()            # the focus keeps ST in front (see the module doc)
+
+    # ── closing when the user clicks elsewhere ────────────────────────────────
+
+    def _app_state(self, state) -> None:
+        if state != Qt.ApplicationActive and self.isVisible():
+            self.hide()                  # another app, or the desktop, was clicked
+
+    def eventFilter(self, obj, event) -> bool:
+        # a click in another ST window (the main window, a desktop widget, …)
+        if (event.type() == QEvent.MouseButtonPress and self.isVisible()
+                and isinstance(obj, QWidget) and obj.window() is not self):
+            self.hide()
+        return False
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape:
+            self.hide()
+            return
+        super().keyPressEvent(event)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._apply_backdrop()
+        QApplication.instance().installEventFilter(self)
         self._refresh_details()
         self._details_timer.start()
 
     def hideEvent(self, event) -> None:
         self.closed_at = time.monotonic()
+        QApplication.instance().removeEventFilter(self)
         self._details_timer.stop()
         super().hideEvent(event)
+        self.closed.emit()
 
     def _refresh_details(self) -> None:
         if self._details_busy:
@@ -165,27 +223,60 @@ class MenuBarPopup(QWidget):
     # ── look ──────────────────────────────────────────────────────────────────
 
     def _apply_style(self) -> None:
-        dark = is_dark()
-        text = '#f5f5f7' if dark else '#1d1d1f'
-        sub = 'rgba(235,235,245,0.6)' if dark else 'rgba(60,60,67,0.6)'
-        btn = 'rgba(255,255,255,0.12)' if dark else 'rgba(0,0,0,0.06)'
-        btn_hover = 'rgba(255,255,255,0.20)' if dark else 'rgba(0,0,0,0.11)'
+        from ui import panel_theme
+        pal = self._pal = panel_theme.palette(self._theme_key)
+        text, sub = pal['text'].name(), pal['sub']
+        sub = f'rgba({sub.red()},{sub.green()},{sub.blue()},{sub.alphaF():.2f})'
+        radius = 0 if pal['bevel'] else 7
         self.setStyleSheet(
             f'QLabel, QCheckBox {{ color: {text}; background: transparent; font-size: 12px; }}'
-            f'QPushButton {{ color: {text}; background: {btn}; border: none; border-radius: 7px;'
-            f'  padding: 5px 12px; font-size: 12px; }}'
-            f'QPushButton:hover {{ background: {btn_hover}; }}'
+            f'QPushButton {{ color: {text}; background: {pal["btn"]}; border: {pal["btn_border"]};'
+            f'  border-radius: {radius}px; padding: 5px 12px; font-size: 12px; }}'
+            f'QPushButton:hover {{ background: {pal["btn_hover"]}; }}'
+            f'QPushButton:pressed {{ border-style: {"inset" if pal["bevel"] else "solid"}; }}'
             f'QPushButton:disabled {{ color: {sub}; }}')
         self._version.setStyleSheet(f'color: {sub}; font-size: 10px;')
+        self.panel.set_theme(pal)
+        self.details.set_theme(pal)
         self.update()
 
     def paintEvent(self, _event) -> None:
-        dark = is_dark()
+        pal = self._pal
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.Antialiasing, not pal['bevel'])
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         shape = QPainterPath()
-        shape.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), _RADIUS, _RADIUS)
-        p.fillPath(shape, QColor(30, 30, 32, 240) if dark else QColor(246, 246, 248, 245))
-        p.setPen(QColor(255, 255, 255, 36) if dark else QColor(0, 0, 0, 34))
-        p.drawPath(shape)
+        shape.addRoundedRect(rect, pal['radius'], pal['radius'])
+        if pal['blur']:
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.fillPath(shape, QColor(0, 0, 0, 0))            # the blur shows through
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        p.fillPath(shape, pal['bg'])
+        if pal['gloss']:
+            g, dark, h = pal['gloss'], pal['dark'], float(self.height())
+            sheen = QLinearGradient(0, 0, 0, min(h, 260.0))
+            sheen.setColorAt(0.0, QColor(255, 255, 255, round((70 if dark else 160) * g)))
+            sheen.setColorAt(0.5, QColor(255, 255, 255, round((14 if dark else 45) * g)))
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+            p.fillPath(shape, sheen)
+            rim = QLinearGradient(0, 0, 0, h)
+            rim.setColorAt(0.0, QColor(255, 255, 255, round(70 + 150 * g)))
+            rim.setColorAt(0.3, QColor(255, 255, 255, round(26 + 30 * g) if dark else round(60 * g)))
+            rim.setColorAt(1.0, QColor(255, 255, 255, 22) if dark else QColor(0, 0, 0, 30))
+            p.setPen(QPen(rim, 1.0))
+            p.drawPath(shape)
+        elif pal['bevel']:
+            # Classic: raised 3-D frame (white top-left, grey / black bottom-right)
+            r = self.rect().adjusted(0, 0, -1, -1)
+            for inset, light, darkc in ((0, '#ffffff', '#000000'), (1, '#dfdfdf', '#808080')):
+                q = r.adjusted(inset, inset, -inset, -inset)
+                p.setPen(QColor(light))
+                p.drawLine(q.topLeft(), q.topRight())
+                p.drawLine(q.topLeft(), q.bottomLeft())
+                p.setPen(QColor(darkc))
+                p.drawLine(q.bottomLeft(), q.bottomRight())
+                p.drawLine(q.topRight(), q.bottomRight())
+        else:
+            p.setPen(pal['border'])
+            p.drawPath(shape)
         p.end()

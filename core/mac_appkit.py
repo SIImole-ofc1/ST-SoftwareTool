@@ -78,6 +78,17 @@ def activate_app() -> None:
         pass
 
 
+def deactivate_app() -> None:
+    """Step back so the app that was in front before is in front again (menu-bar panel
+    closed while ST has no window open)."""
+    if not IS_MAC:
+        return
+    try:
+        _send(None)(_ns_app(), _sel(b'deactivate'))
+    except Exception:
+        pass
+
+
 def _nsstring(text: str):
     return _send(ctypes.c_void_p, ctypes.c_char_p)(_runtime().objc_getClass(b'NSString'),
                                                    _sel(b'stringWithUTF8String:'),

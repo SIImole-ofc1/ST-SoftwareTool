@@ -15,7 +15,7 @@ from .async_call import call_async
 from core.privacy_monitor import PrivacyMonitor
 from core.background_tasks import BackgroundScanner
 from core.updater import APP_VERSION, check_for_update
-from core.osinfo import IS_MAC
+from core.osinfo import IS_MAC, IS_WINDOWS
 
 
 class MainWindow(QMainWindow):
@@ -93,8 +93,10 @@ class MainWindow(QMainWindow):
         else:
             self._go_terminal()
 
-        # Bring back the desktop widget if it was on when the app last ran
-        if IS_MAC:
+        # Bring back the desktop widgets that were on when the app last ran
+        from ui import usage_colors
+        usage_colors.load(self.manager.settings)
+        if IS_MAC or IS_WINDOWS:
             QTimer.singleShot(800, self._restore_widgets)
 
         if IS_MAC:
@@ -166,9 +168,12 @@ class MainWindow(QMainWindow):
             p.quit_app.connect(self._quit_app)
             p.widget_toggled.connect(self._set_perf_widget)
             p.vpn_clicked.connect(self._popup_vpn_clicked)
+            p.closed.connect(self._popup_closed)
             self.gui._perf_worker.perf_ready.connect(p.panel.set_perf)
             self.gui._perf_worker.perf_ready.connect(p.details.set_perf)
             p.apply_sections(self.manager.settings)
+            p.set_theme(self.manager.settings.get('popup_theme', 'auto'))
+            p.panel.set_logo(self._logo_pixmap())
             self.gui._gpu_worker.gpu_ready.connect(p.panel.set_gpu)
             self._seed_perf(p.panel)
             self._popup = p
@@ -176,11 +181,38 @@ class MainWindow(QMainWindow):
 
     def _toggle_popup(self):
         popup = self._get_popup()
+        self._popup_pending = False
         if popup.isVisible():
             popup.hide()
             return
         if time.monotonic() - popup.closed_at < 0.3:
             return   # this click on the icon is what just closed it
+        if QApplication.applicationState() != Qt.ApplicationActive:
+            # Another app is in front: opening the panel makes macOS switch to ST, and that
+            # switch closes the panel again at once (so it took a second click). Switch to ST
+            # first and open the panel as soon as ST is in front.
+            self._popup_pending = True
+            mac_appkit.activate_app()
+            QTimer.singleShot(500, self._open_pending_popup)    # if the switch isn't reported
+            return
+        self._open_popup()
+
+    def _popup_closed(self):
+        # With no ST window open, macOS hands the front back to the previous app on its own a
+        # few seconds later — and closes the panel if it was just opened again by then. Step
+        # back right away instead, so every click on the icon starts the same way.
+        if IS_MAC and self.isHidden():
+            QTimer.singleShot(0, mac_appkit.deactivate_app)
+
+    def _open_pending_popup(self):
+        if getattr(self, '_popup_pending', False):
+            self._popup_pending = False
+            self._open_popup()
+
+    def _open_popup(self):
+        popup = self._get_popup()
+        if popup.isVisible():
+            return
         self._refresh_popup()
         popup.show_below(self._tray.geometry())
         self._popup_timer.start()
@@ -220,6 +252,8 @@ class MainWindow(QMainWindow):
             return True
         # macOS: like Stats, closing the window leaves the app in the menu bar (and keeps the
         # desktop widget); ⌘Q or Quit in the popup really quits.
+        if IS_WINDOWS and self._any_widget_enabled():
+            return True                    # the desktop widgets stay; the tray icon reopens ST
         return IS_MAC and (s.get('menubar_icon', True) or self._any_widget_enabled())
 
     def enter_background(self):
@@ -229,6 +263,8 @@ class MainWindow(QMainWindow):
             mac_appkit.set_activation_policy(mac_appkit.ACCESSORY)
 
     def _on_app_state(self, state):
+        if state == Qt.ApplicationActive and getattr(self, '_popup_pending', False):
+            QTimer.singleShot(0, self._open_pending_popup)   # a menu-bar click switched to ST
         if state == Qt.ApplicationActive:
             # the Mac's icon style may have changed while ST was in the background
             self._apply_app_icon(only_auto=True)
@@ -248,6 +284,31 @@ class MainWindow(QMainWindow):
         self._icon_style = app_icon.apply(self.manager.settings)
         if self.manager.settings.get('app_icon_bundle') != before:
             self._save_settings_quietly()
+        self._apply_icon_everywhere()
+
+    def _logo_pixmap(self):
+        """The header logo of the menu-bar panel and the Performance widget: the app icon
+        chosen in Settings › App Icon (macOS); None elsewhere (they keep the ST logo)."""
+        if not IS_MAC:
+            return None
+        from ui import app_icon
+        return app_icon.logo_pixmap(self.manager.settings)
+
+    def _apply_icon_everywhere(self):
+        """macOS: the menu-bar icon, the panel's and the Performance widget's logo follow the
+        app icon chosen in Settings › App Icon."""
+        if not IS_MAC:
+            return
+        from ui import app_icon
+        icon = app_icon.menubar_icon(self.manager.settings)
+        if not icon.isNull() and hasattr(self, '_tray'):
+            self._tray.setIcon(icon)
+        logo = self._logo_pixmap()
+        if self._popup is not None:
+            self._popup.panel.set_logo(logo)
+        w = self._widgets.get('performance')
+        if w is not None:
+            w.set_logo(logo)
 
     def _maybe_reopen(self):
         if not self.isHidden() or time.monotonic() < self._reopen_block_until:
@@ -557,14 +618,14 @@ class MainWindow(QMainWindow):
         self._fs_action.triggered.connect(self._toggle_fullscreen)
         view_m.addAction(self._fs_action)
 
-        if IS_MAC:
+        if IS_MAC or IS_WINDOWS:
             view_m.addSeparator()
             self._widget_action = QAction("Performance Widget on Desktop", self)
             self._widget_action.setCheckable(True)
             self._widget_action.setChecked(bool(self.manager.settings.get('perf_widget', False)))
             self._widget_action.triggered.connect(self._set_perf_widget)
             view_m.addAction(self._widget_action)
-
+        if IS_MAC:
             self._menubar_action = QAction("Show ST-SoftwareTool in Menu Bar", self)
             self._menubar_action.setCheckable(True)
             self._menubar_action.setChecked(bool(self.manager.settings.get('menubar_icon', True)))
@@ -1174,15 +1235,38 @@ class MainWindow(QMainWindow):
         if w.kind == 'performance':
             w.configure(s.get('widget_perf_rows', ['cpu', 'ram', 'gpu', 'ssd']),
                         s.get('widget_perf_net', True))
+            w.set_logo(self._logo_pixmap())
+            w.update()                                   # usage colours may have changed
         elif w.kind == 'clock':
             w.configure(s.get('widget_clock_style', 'digital'), bool(s.get('widget_clock_seconds', False)),
-                        bool(s.get('widget_clock_24h', True)))
+                        bool(s.get('widget_clock_24h', True)), face=s.get('widget_clock_face', 'ticks'),
+                        weekday=bool(s.get('widget_clock_weekday', True)),
+                        date=bool(s.get('widget_clock_date', True)),
+                        tz_id=s.get('widget_clock_tz', '') or '', city=s.get('widget_clock_city', '') or '',
+                        time_color=s.get('widget_clock_color', '') or '',
+                        accent=s.get('widget_clock_accent', '') or '')
+        elif w.kind == 'music':
+            w.set_cover(self._music_cover())
         elif w.kind == 'network':
             hist = s.get('speedtest_history') or []
             w.set_speed_test(hist[0] if hist else None)
 
+    def _music_cover(self):
+        """Settings › Widgets & Menu Bar › Music & Audio cover: an app icon instead of the
+        song's cover, or None (the song's own cover)."""
+        from ui import app_icon
+        s = self.manager.settings
+        choice = s.get('widget_music_cover', 'artwork')
+        if choice in app_icon.SPECIALS and not app_icon.special_unlocked(s, choice):
+            return None
+        if choice not in app_icon.PLAIN + app_icon.SPECIALS:
+            return None
+        return app_icon.cover_pixmap(choice, s)
+
     def _apply_widget_settings(self):
         """Settings › Widgets & Menu Bar changed."""
+        from ui import usage_colors
+        usage_colors.load(self.manager.settings)
         from ui.desktop_widgets import KINDS, snap
         for kind in KINDS:
             if self.widget_enabled(kind) != (kind in self._widgets):
@@ -1196,6 +1280,8 @@ class MainWindow(QMainWindow):
                             w.occupied() + apple_widget_rects()))
         if self._popup is not None:
             self._popup.apply_sections(self.manager.settings)
+            self._popup.set_theme(self.manager.settings.get('popup_theme', 'auto'))
+            self._popup.panel.update()
 
     def _widget_feeds(self):
         """Start / stop the slow updates only the shown widgets need."""

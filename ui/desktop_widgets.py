@@ -1,10 +1,12 @@
-"""Desktop widgets (macOS): Performance, Clock, Network, and Music & Audio.
+"""Desktop widgets (macOS and Windows): Performance, Clock, Network, and Music & Audio.
 
 They look and behave like Apple's desktop widgets: the same sizes (small 164 pt, medium 344 x
 164 pt cards inside 180 pt grid cells), they snap to the same grid (8 pt from the screen edge,
-180 pt apart) when dropped, sit on the desktop below every window on all Spaces, use the glass
-look from Settings › Glass Look, and follow light / dark mode. A click opens ST-SoftwareTool;
-a drag moves the widget; right-click for options.
+180 pt apart) when dropped, sit on the desktop below every window (on a Mac on all Spaces), and
+follow light / dark mode. On a Mac they use the glass look from Settings › Glass Look over the
+system's own blur; on Windows they are tool windows kept below all others, with no taskbar
+button, in the Windows accent colour. A click opens ST-SoftwareTool; a drag moves the widget;
+right-click for options.
 """
 from __future__ import annotations
 
@@ -17,12 +19,13 @@ from collections import deque
 from datetime import datetime
 from typing import Optional
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QDateTime, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QTimeZone, Signal
 from PySide6.QtGui import (QColor, QFont, QGuiApplication, QImage, QLinearGradient, QPainter,
                            QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import QMenu, QWidget
 
 from core import mac_appkit
+from core.osinfo import IS_MAC, IS_WINDOWS
 
 CELL = 180          # Apple's grid pitch (and small widget frame)
 INSET = 8           # transparent margin around the card (room for the shadow)
@@ -32,8 +35,36 @@ SIZES = {'small': (CELL, CELL), 'medium': (2 * CELL, CELL), 'large': (2 * CELL, 
 KINDS = ('performance', 'clock', 'network', 'music')
 TITLES = {'performance': 'Performance', 'clock': 'Clock', 'network': 'Network',
           'music': 'Music & Audio'}
-_ACCENT = {'CPU': '#0A84FF', 'RAM': '#30D158', 'GPU': '#FF9F0A', 'SSD': '#BF5AF2'}
 _LOGO = 'STsoftwareterminalLOGO.png.png'          # from core/vault.py
+_win_accent: tuple = (-1e9, None)
+
+
+def accent_color() -> str:
+    """The system accent colour: System Settings › Appearance on a Mac, Settings ›
+    Personalisation › Colours on Windows (read every few seconds at most)."""
+    global _win_accent
+    if IS_MAC:
+        return mac_appkit.accent_color() or '#0A84FF'
+    if IS_WINDOWS:
+        when, value = _win_accent
+        if time.monotonic() - when > 5:
+            value = None
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\DWM') as k:
+                    abgr = int(winreg.QueryValueEx(k, 'AccentColor')[0]) & 0xFFFFFFFF
+                value = f'#{abgr & 0xFF:02x}{(abgr >> 8) & 0xFF:02x}{(abgr >> 16) & 0xFF:02x}'
+            except Exception:
+                value = None
+            _win_accent = (time.monotonic(), value)
+        return value or '#0A84FF'
+    return '#0A84FF'
+
+
+def _native_mac() -> bool:
+    """A real macOS window (not the off-screen platform of tests): only then do its native
+    view calls (desktop level, blur) have a real NSView to work on."""
+    return IS_MAC and QGuiApplication.platformName() == 'cocoa'
 
 
 def is_dark() -> bool:
@@ -58,6 +89,8 @@ def apple_widget_rects() -> list:
     20 s it is refreshed in the background, so a drop never waits for it. Only the very first
     call asks right away."""
     global _apple_busy
+    if not IS_MAC:
+        return []
     when, rects = _apple_rects
     if when < 0:
         _fetch_apple_rects()
@@ -144,8 +177,14 @@ class DesktopWidget(QWidget):
 
     def __init__(self):
         super().__init__(None)
-        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint
-                            | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        if IS_WINDOWS:
+            # a tool window has no taskbar button; Qt keeps "stays on bottom" windows below
+            # every other window (on the desktop, above its icons' background)
+            self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnBottomHint
+                                | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        else:
+            self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint
+                                | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
         self.setWindowTitle(f'ST-SoftwareTool {TITLES.get(self.kind, "")}')
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
@@ -211,6 +250,8 @@ class DesktopWidget(QWidget):
         QTimer.singleShot(0, self._pin)
 
     def _pin(self) -> None:
+        if not _native_mac():
+            return
         self.level = mac_appkit.pin_to_desktop(int(self.winId()))
         self._apply_backdrop()
 
@@ -228,7 +269,7 @@ class DesktopWidget(QWidget):
 
     def _apply_backdrop(self) -> None:
         from ui import glass
-        if self.backdrop.attach(int(self.winId())):
+        if _native_mac() and self.backdrop.attach(int(self.winId())):
             self.backdrop.update(True, glass.blur_alpha(self._blur), dark=None)
         self._refresh_tint()
 
@@ -245,7 +286,7 @@ class DesktopWidget(QWidget):
             'text': QColor('#f5f5f7') if dark else QColor('#1d1d1f'),
             'sub': QColor(235, 235, 245, 160) if dark else QColor(60, 60, 67, 165),
             'track': QColor(255, 255, 255, 34) if dark else QColor(0, 0, 0, 24),
-            'accent': QColor(mac_appkit.accent_color() or '#0A84FF'),
+            'accent': QColor(accent_color()),
         }
 
     def paintEvent(self, _event) -> None:
@@ -393,12 +434,20 @@ class PerformanceWidget(DesktopWidget):
     def _disk_percent():
         try:
             import psutil
-            for path in ('/System/Volumes/Data', '/'):
+            paths = (os.environ.get('SystemDrive', 'C:') + '\\',) if IS_WINDOWS else \
+                ('/System/Volumes/Data', '/')
+            for path in paths:
                 if os.path.isdir(path):
                     return float(psutil.disk_usage(path).percent)
         except Exception:
             pass
         return None
+
+    def set_logo(self, pixmap: Optional[QPixmap]) -> None:
+        """The header's logo (the app icon chosen in Settings › App Icon)."""
+        if pixmap is not None and not pixmap.isNull():
+            self._logo = pixmap
+            self.update()
 
     def configure(self, rows, show_net: bool) -> None:
         self.rows_shown = [r for r in ('cpu', 'ram', 'gpu', 'ssd') if r in rows]
@@ -423,7 +472,7 @@ class PerformanceWidget(DesktopWidget):
         y = card.top() + 10
         tx = x
         if self._logo is not None:
-            p.drawPixmap(int(x), int(y + 4), self._logo)
+            p.drawPixmap(QRectF(x, y + 4, 18, 18), self._logo, QRectF(self._logo.rect()))
             tx = x + 24
         p.setFont(self._f(12.5, QFont.Bold))
         p.setPen(c['text'])
@@ -449,7 +498,8 @@ class PerformanceWidget(DesktopWidget):
             if value:
                 fill = QRectF(bar.x(), bar.y(), max(7.0, bar.width() * min(value, 100.0) / 100.0), 7)
                 grad = QLinearGradient(fill.topLeft(), fill.bottomLeft())
-                col = QColor(_ACCENT[name])
+                from ui import usage_colors
+                col = usage_colors.color(name)
                 grad.setColorAt(0, col.lighter(100 + round(40 * self._gloss)))
                 grad.setColorAt(0.5, col)
                 grad.setColorAt(1, col.darker(100 + round(8 * self._gloss)))
@@ -470,66 +520,170 @@ class PerformanceWidget(DesktopWidget):
 # ── Clock ────────────────────────────────────────────────────────────────────
 
 class ClockWidget(DesktopWidget):
+    """Digital or analog clock (Settings › Widgets & Menu Bar › Clock widget): seconds, 24-hour,
+    the weekday and the date on or off, colours for the time and the accent, four analog
+    faces, and optionally another city's time instead of this computer's."""
     kind = 'clock'
     size_class = 'small'
+    FACES = (('ticks', 'Classic ticks'), ('numbers', 'Numbers 12 · 3 · 6 · 9'),
+             ('all', 'All 12 numbers'), ('minimal', 'Minimal'))
 
     def __init__(self, style: str = 'digital', seconds: bool = False, h24: bool = True):
         super().__init__()
         self.clock_style, self.seconds, self.h24 = style, seconds, h24
+        self.face = 'ticks'
+        self.show_weekday = self.show_date = True
+        self.tz_id = ''                   # '' = this computer's time, else e.g. 'Asia/Tokyo'
+        self.city = ''
+        self.time_color: Optional[QColor] = None      # None: follows light / dark
+        self.accent: Optional[QColor] = None          # None: the system accent colour
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.update)
         self._arm()
 
-    def configure(self, style: str, seconds: bool, h24: bool) -> None:
+    def configure(self, style: str, seconds: bool, h24: bool, face: str = 'ticks',
+                  weekday: bool = True, date: bool = True, tz_id: str = '', city: str = '',
+                  time_color: str = '', accent: str = '') -> None:
         self.clock_style, self.seconds, self.h24 = style, seconds, h24
+        self.face = face if face in dict(self.FACES) else 'ticks'
+        self.show_weekday, self.show_date = bool(weekday), bool(date)
+        self.tz_id = tz_id if tz_id and QTimeZone(tz_id.encode()).isValid() else ''
+        self.city = (city or self.city_name(self.tz_id)) if self.tz_id else ''
+        self.time_color = QColor(time_color) if time_color and QColor(time_color).isValid() else None
+        self.accent = QColor(accent) if accent and QColor(accent).isValid() else None
         self._arm()
         self.update()
+
+    @staticmethod
+    def city_name(tz_id: str) -> str:
+        """'America/New_York' -> 'New York'."""
+        return tz_id.rsplit('/', 1)[-1].replace('_', ' ') if tz_id else ''
 
     def _arm(self) -> None:
         self._timer.start(1000 if (self.seconds or self.clock_style == 'analog') else 5000)
 
+    def _now(self) -> tuple:
+        """(the time shown, its hours ahead of / behind this computer)."""
+        local = QDateTime.currentDateTime()
+        if not self.tz_id:
+            return datetime.now(), 0.0
+        there = local.toTimeZone(QTimeZone(self.tz_id.encode()))
+        d, t = there.date(), there.time()
+        diff = (there.offsetFromUtc() - local.offsetFromUtc()) / 3600
+        return datetime(d.year(), d.month(), d.day(), t.hour(), t.minute(), t.second()), diff
+
+    @staticmethod
+    def _offset_text(hours: float) -> str:
+        if abs(hours) < 1e-6:
+            return 'Same time'
+        whole = int(abs(hours))
+        mins = round((abs(hours) - whole) * 60)
+        return ('+' if hours > 0 else '−') + (f'{whole}:{mins:02d}h' if mins else f'{whole}h')
+
     def paint_content(self, p, card, dark, c) -> None:
-        now = datetime.now()
+        c = dict(c)
+        if self.time_color is not None:
+            c['text'] = self.time_color
+        if self.accent is not None:
+            c['accent'] = self.accent
+        now, diff = self._now()
         if self.clock_style == 'analog':
-            self._paint_analog(p, card, dark, c, now)
+            self._paint_analog(p, card, dark, c, now, diff)
             return
         fmt = ('%H:%M' if self.h24 else '%I:%M').lstrip()
         text = now.strftime(fmt)
         if not self.h24:
             text = text.lstrip('0')
-        p.setPen(c['sub'])
-        p.setFont(self._f(11, QFont.DemiBold))
-        p.drawText(QRectF(card.left() + 16, card.top() + 14, card.width() - 32, 18),
-                   Qt.AlignLeft | Qt.AlignVCenter, now.strftime('%A').upper())
+        top = self.city.upper() if self.tz_id else (now.strftime('%A').upper() if self.show_weekday else '')
+        if top:
+            p.setPen(c['sub'] if not self.tz_id else c['accent'])
+            p.setFont(self._f(11, QFont.DemiBold))
+            p.drawText(QRectF(card.left() + 16, card.top() + 14, card.width() - 32, 18),
+                       Qt.AlignLeft | Qt.AlignVCenter,
+                       p.fontMetrics().elidedText(top, Qt.ElideRight, int(card.width() - 32)))
         p.setPen(c['text'])
-        p.setFont(self._f(44, QFont.Bold))
+        size = 44.0                             # smaller for wide times, so it always fits
+        while size > 26:
+            p.setFont(self._f(size, QFont.Bold))
+            if p.fontMetrics().horizontalAdvance(text) <= card.width() - 26:
+                break
+            size -= 2
         p.drawText(QRectF(card.left() + 12, card.top() + 38, card.width() - 24, 64),
                    Qt.AlignLeft | Qt.AlignVCenter, text)
-        p.setFont(self._f(12))
-        p.setPen(c['accent'])
-        sub = now.strftime('%d %B')
+        # the line below: (text, importance) — the least important go first when it's too long
+        parts = []
+        if self.tz_id and self.show_weekday:
+            parts.append((now.strftime('%a'), 1))
+        if self.show_date:
+            parts.append((now.strftime('%d %B').lstrip('0') if not self.tz_id
+                          else now.strftime('%d %b').lstrip('0'), 4))
         if self.seconds:
-            sub += f'  ·  {now:%S}s'
+            parts.append((f'{now:%S}s', 2))
         if not self.h24:
-            sub += f'  ·  {now:%p}'
-        p.drawText(QRectF(card.left() + 16, card.bottom() - 40, card.width() - 32, 22),
-                   Qt.AlignLeft | Qt.AlignVCenter, sub.lstrip('0'))
+            parts.append((f'{now:%p}', 3))
+        if self.tz_id:
+            parts.append((self._offset_text(diff), 5))
+        if parts:
+            p.setFont(self._f(12 if not self.tz_id else 11))
+            p.setPen(c['accent'])
+            avail = int(card.width() - 32)
+            sep = '  ·  ' if not self.tz_id else ' · '
+            while len(parts) > 1 and p.fontMetrics().horizontalAdvance(sep.join(t for t, _ in parts)) > avail:
+                parts.remove(min(parts, key=lambda tp: tp[1]))
+            line = sep.join(t for t, _ in parts)
+            p.drawText(QRectF(card.left() + 16, card.bottom() - 40, card.width() - 32, 22),
+                       Qt.AlignLeft | Qt.AlignVCenter,
+                       p.fontMetrics().elidedText(line, Qt.ElideRight, avail))
 
-    def _paint_analog(self, p, card, dark, c, now) -> None:
+    def _paint_analog(self, p, card, dark, c, now, diff) -> None:
         center = card.center()
         r = min(card.width(), card.height()) / 2 - 14
         face = QColor(255, 255, 255, 18) if dark else QColor(255, 255, 255, 150)
         p.setPen(Qt.NoPen)
         p.setBrush(face)
         p.drawEllipse(center, r, r)
-        for i in range(60):
-            a = math.radians(i * 6)
-            outer = QPointF(center.x() + math.sin(a) * (r - 4), center.y() - math.cos(a) * (r - 4))
-            inner_r = r - (12 if i % 5 == 0 else 7)
-            inner = QPointF(center.x() + math.sin(a) * inner_r, center.y() - math.cos(a) * inner_r)
-            p.setPen(QPen(c['text'] if i % 5 == 0 else c['sub'], 2.2 if i % 5 == 0 else 1.0,
-                          Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(inner, outer)
+
+        def at(angle_deg, radius):
+            a = math.radians(angle_deg)
+            return QPointF(center.x() + math.sin(a) * radius, center.y() - math.cos(a) * radius)
+
+        if self.face in ('numbers', 'all'):
+            p.setFont(self._f(13 if self.face == 'numbers' else 10.5, QFont.DemiBold))
+            p.setPen(c['text'])
+            hours = (12, 3, 6, 9) if self.face == 'numbers' else range(1, 13)
+            pos_r = r - (15 if self.face == 'numbers' else 13)
+            for h in hours:
+                pt = at(h * 30, pos_r)
+                p.drawText(QRectF(pt.x() - 14, pt.y() - 10, 28, 20), Qt.AlignCenter, str(h))
+            if self.face == 'numbers':          # short marks for the other hours
+                for i in range(12):
+                    if i % 3:
+                        p.setPen(QPen(c['sub'], 1.6, Qt.SolidLine, Qt.RoundCap))
+                        p.drawLine(at(i * 30, r - 10), at(i * 30, r - 4))
+        elif self.face == 'minimal':
+            p.setPen(Qt.NoPen)
+            for i in range(12):
+                p.setBrush(c['text'] if i % 3 == 0 else c['sub'])
+                p.drawEllipse(at(i * 30, r - 7), 2.4 if i % 3 == 0 else 1.5, 2.4 if i % 3 == 0 else 1.5)
+        else:                                   # classic: 60 ticks
+            for i in range(60):
+                inner_r = r - (12 if i % 5 == 0 else 7)
+                p.setPen(QPen(c['text'] if i % 5 == 0 else c['sub'], 2.2 if i % 5 == 0 else 1.0,
+                              Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(at(i * 6, inner_r), at(i * 6, r - 4))
+
+        # small text inside the dial: the city on top, weekday / date below
+        p.setFont(self._f(8.5, QFont.DemiBold))
+        if self.tz_id:
+            p.setPen(c['accent'])
+            label = f'{self.city.upper()}  {self._offset_text(diff)}'
+            p.drawText(QRectF(center.x() - r * 0.62, center.y() - r * 0.52, r * 1.24, 14), Qt.AlignCenter,
+                       p.fontMetrics().elidedText(label, Qt.ElideRight, int(r * 1.24)))
+        below = ' '.join(x for x in ((now.strftime('%a').upper() if self.show_weekday else ''),
+                                     (str(now.day) if self.show_date else '')) if x)
+        if below:
+            p.setPen(c['sub'])
+            p.drawText(QRectF(center.x() - r * 0.5, center.y() + r * 0.34, r, 14), Qt.AlignCenter, below)
 
         def hand(angle_deg, length, width, color):
             a = math.radians(angle_deg)
@@ -539,10 +693,11 @@ class ClockWidget(DesktopWidget):
             p.drawLine(tail, end)
         hand((now.hour % 12 + now.minute / 60) * 30, r * 0.52, 4.5, c['text'])
         hand((now.minute + now.second / 60) * 6, r * 0.78, 3.2, c['text'])
+        second_color = self.accent if self.accent is not None else QColor('#FF9F0A')
         if self.seconds:
-            hand(now.second * 6, r * 0.86, 1.4, QColor('#FF9F0A'))
+            hand(now.second * 6, r * 0.86, 1.4, second_color)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor('#FF9F0A') if self.seconds else c['text'])
+        p.setBrush(second_color if self.seconds else c['text'])
         p.drawEllipse(center, 4, 4)
 
 
@@ -644,6 +799,7 @@ class MusicWidget(DesktopWidget):
         self.vol = (0, False)
         self._art: Optional[QPixmap] = None
         self._art_path = None
+        self._cover: Optional[QPixmap] = None   # a chosen icon instead of the song's cover
         self._buttons: dict = {}
         self._vol_rect = QRectF()
         self._mute_rect = QRectF()
@@ -678,6 +834,12 @@ class MusicWidget(DesktopWidget):
             img = QImage(path) if path else QImage()
             self._art = QPixmap.fromImage(img) if not img.isNull() else None
         self._sync_anim()
+        self.update()
+
+    def set_cover(self, pixmap: Optional[QPixmap]) -> None:
+        """Settings › Widgets & Menu Bar › Music & Audio cover: one of the app icons shown
+        instead of the song's own cover (None: the song's cover)."""
+        self._cover = pixmap if pixmap is not None and not pixmap.isNull() else None
         self.update()
 
     def settled(self) -> None:
@@ -736,11 +898,12 @@ class MusicWidget(DesktopWidget):
         art = QRectF(card.left() + pad, card.top() + pad, 78, 78)
         clip = QPainterPath()
         clip.addRoundedRect(art, 10, 10)
-        if self._art is not None:
+        cover = self._cover if self._cover is not None else self._art
+        if cover is not None:
             p.save()
             p.setClipPath(clip, Qt.IntersectClip)
-            p.drawPixmap(art.toRect(), self._art.scaled(art.size().toSize() * 2, Qt.KeepAspectRatioByExpanding,
-                                                        Qt.SmoothTransformation))
+            p.drawPixmap(art.toRect(), cover.scaled(art.size().toSize() * 2, Qt.KeepAspectRatioByExpanding,
+                                                    Qt.SmoothTransformation))
             p.restore()
         else:
             grad = QLinearGradient(art.topLeft(), art.bottomRight())
@@ -761,7 +924,8 @@ class MusicWidget(DesktopWidget):
             title, artist = 'Allow control', f"System Settings › Privacy › Automation › {np.get('label')}"
             source = 'macOS asked for permission'
         else:
-            title, artist = 'Not Playing', 'Apple Music · Spotify · YouTube · SoundCloud …'
+            title, artist = 'Not Playing', ('Spotify · YouTube · Media Player · SoundCloud …' if IS_WINDOWS
+                                            else 'Apple Music · Spotify · YouTube · SoundCloud …')
             source = 'Music & Audio'
         fm_t = self._f(12.5, QFont.Bold)
         p.setFont(self._f(9.5, QFont.DemiBold))

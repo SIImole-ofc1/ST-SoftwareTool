@@ -30,7 +30,6 @@ _HEADER_H = 30
 _ROW_H    = 26
 _NET_H    = 22
 _RADIUS   = 22          # macOS widget corner radius
-_ACCENT   = {'CPU': '#0A84FF', 'RAM': '#30D158', 'GPU': '#FF9F0A', 'SSD': '#BF5AF2'}
 
 _LOGO = 'STsoftwareterminalLOGO.png.png'          # from core/vault.py
 
@@ -90,6 +89,8 @@ class PerfPanel(QWidget):
         # opaque the card's tint is over the native blur behind it.
         self._gloss: Optional[float] = None
         self._tint: float = 1.0
+        # Menu-bar panel: its theme's colours (ui/panel_theme.py); None = follow macOS
+        self._theme: Optional[dict] = None
 
         from core import vault
         logo = vault.pixmap(_LOGO)
@@ -127,6 +128,17 @@ class PerfPanel(QWidget):
             self._fit_height()
         self.update()
 
+    def set_logo(self, pixmap: Optional[QPixmap]) -> None:
+        """The header's logo (the app icon chosen in Settings › App Icon)."""
+        if pixmap is not None and not pixmap.isNull():
+            self._logo = pixmap
+            self.update()
+
+    def set_theme(self, palette: Optional[dict]) -> None:
+        """Colours of the menu-bar panel's theme (None: follow macOS Light / Dark)."""
+        self._theme = palette
+        self.update()
+
     def _refresh_disk(self) -> None:
         self._disk = _disk_percent()
         self.update()
@@ -156,6 +168,7 @@ class PerfPanel(QWidget):
     # ── drawing ───────────────────────────────────────────────────────────────
 
     def paintEvent(self, _event) -> None:
+        from ui import usage_colors
         dark = is_dark()
         bg     = QColor(28, 28, 30, 218) if dark else QColor(246, 246, 248, 228)
         if self._gloss is not None:
@@ -164,6 +177,8 @@ class PerfPanel(QWidget):
         text   = QColor('#f5f5f7') if dark else QColor('#1d1d1f')
         sub    = QColor(235, 235, 245, 160) if dark else QColor(60, 60, 67, 165)
         track  = QColor(255, 255, 255, 34) if dark else QColor(0, 0, 0, 24)
+        if self._theme is not None:
+            text, sub, track = self._theme['text'], self._theme['sub'], self._theme['track']
 
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -184,7 +199,7 @@ class PerfPanel(QWidget):
         # Header: logo + title, RAM in GB on the right
         tx = x
         if self._logo is not None:
-            p.drawPixmap(x, y + 4, self._logo)
+            p.drawPixmap(QRectF(x, y + 4, 18, 18), self._logo, QRectF(self._logo.rect()))
             tx = x + 26
         title = QFont(base)
         title.setPointSizeF(13)
@@ -216,7 +231,7 @@ class PerfPanel(QWidget):
             p.drawRoundedRect(bar, 4, 4)
             if value is not None and value > 0:
                 fill = QRectF(bar.x(), bar.y(), max(8.0, bar.width() * min(value, 100.0) / 100.0), 8)
-                p.setBrush(self._bar_brush(QColor(_ACCENT[name]), fill))
+                p.setBrush(self._bar_brush(usage_colors.color(name), fill))
                 p.drawRoundedRect(fill, 4, 4)
             p.setFont(value_font)
             p.setPen(text)
