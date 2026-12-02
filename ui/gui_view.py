@@ -1231,11 +1231,13 @@ class GUIView(QWidget):
                 row.addStretch()
                 il.addLayout(row)
             # Special icons: locked until their code is typed (Special: the code from the
-            # website's Download button; Special 2: a code handed out elsewhere)
+            # website's Download button; Special 2 and 3: codes handed out elsewhere)
             self.rb_icon_special = QRadioButton("Special")
             self.rb_icon_special2 = QRadioButton("Special 2")
+            self.rb_icon_special3 = QRadioButton("Special 3")
             self._special_rows = {}
-            for key, rb in (("special", self.rb_icon_special), ("special2", self.rb_icon_special2)):
+            for key, rb in (("special", self.rb_icon_special), ("special2", self.rb_icon_special2),
+                            ("special3", self.rb_icon_special3)):
                 bg_icon.addButton(rb)
                 row = QHBoxLayout()
                 row.setSpacing(8)
@@ -1256,7 +1258,8 @@ class GUIView(QWidget):
 
             {"light": self.rb_icon_light, "dark": self.rb_icon_dark,
              "siimole": self.rb_icon_siimole,
-             "special": self.rb_icon_special, "special2": self.rb_icon_special2}.get(
+             "special": self.rb_icon_special, "special2": self.rb_icon_special2,
+             "special3": self.rb_icon_special3}.get(
                 self.manager.settings.get("app_icon", "auto"), self.rb_icon_auto).setChecked(True)
             for rb, _preview in self._special_rows.values():
                 if rb.isChecked() and not rb.isEnabled():
@@ -1579,11 +1582,14 @@ class GUIView(QWidget):
                           False if on else bool(self.manager.settings.get("animations", True)))
         self._apply_motion()
 
+    SPECIAL_ICON_NAMES = {"special": "Special", "special2": "Special 2", "special3": "Special 3"}
+
     def _refresh_special_icon_row(self):
         from ui.app_icon import needs_code_again, qicon, special_unlocked
-        names = {"special": "Special", "special2": "Special 2"}
+        names = self.SPECIAL_ICON_NAMES
         locked_hint = {"special": "Locked — get the code from the Download button on the website",
-                       "special2": "Locked — needs its own special code"}
+                       "special2": "Locked — needs its own special code",
+                       "special3": "Locked — needs its own special code"}
         any_locked = False
         for key, (rb, preview) in self._special_rows.items():
             unlocked = special_unlocked(self.manager.settings, key)
@@ -1620,7 +1626,7 @@ class GUIView(QWidget):
         self.manager.settings["app_icon"] = which
         self._save_settings_quietly()
         self.settings_changed.emit()          # shows the special icon right away
-        name = "Special 2" if which == "special2" else "Special"
+        name = self.SPECIAL_ICON_NAMES.get(which, "Special")
         QMessageBox.information(self, f"{name} icon unlocked",
                                 f"🎉  Gift claimed! The {name} icon is now your app icon.\n"
                                 "You can switch icons any time in Settings › App Icon.")
@@ -2183,7 +2189,8 @@ class GUIView(QWidget):
                 "dark" if self.rb_icon_dark.isChecked() else
                 "siimole" if self.rb_icon_siimole.isChecked() else
                 "special" if self.rb_icon_special.isChecked() else
-                "special2" if self.rb_icon_special2.isChecked() else "auto")
+                "special2" if self.rb_icon_special2.isChecked() else
+                "special3" if self.rb_icon_special3.isChecked() else "auto")
 
         # Protection & Privacy settings
         self.manager.settings['run_in_background']  = self.chk_run_background.isChecked()

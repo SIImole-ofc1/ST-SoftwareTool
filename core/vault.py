@@ -156,7 +156,8 @@ def file(name: str, raw: Optional[bytes] = None) -> Optional[str]:
 
 
 def special(name: str, key_hex: Optional[str]) -> Optional[bytes]:
-    """A special icon's picture (name: 'special' / 'special2'), given the key its code made."""
+    """A special icon's picture (name: 'special' / 'special2' / 'special3'), given the key its
+    code made."""
     if not key_hex:
         return None
     blob = data(f'app-icon-{name}.enc')

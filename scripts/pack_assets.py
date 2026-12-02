@@ -30,7 +30,7 @@ ASSETS = os.path.join(ROOT, 'assets')
 APP_FILES = ('STsoftwareterminalLOGO.png.png', 'STsoftwaretoolVPNLOGO.png.png',
              'STsoftwaretoolantivirusLOGO.png.png', 'app-icon-light.png', 'app-icon-dark.png',
              'app-icon-siimole.png',
-             'app-icon-special.enc', 'app-icon-special2.enc')
+             'app-icon-special.enc', 'app-icon-special2.enc', 'app-icon-special3.enc')
 MAX_SIDE = 512          # the big logos are shown small: no need to ship 2000 px pictures
 
 

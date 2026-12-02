@@ -8,6 +8,7 @@ writes
     packaging/macos/app-icon-dark-1024.png  dark icon
     packaging/macos/app-icon-special-1024.png   special icon (unlocked with a code)
     packaging/macos/app-icon-special2-1024.png  second special icon (another code)
+    packaging/macos/private/app-icon-special3-1024.png  third special icon (its own code)
     packaging/macos/app-icon-siimole-1024.png   SIImole icon (SIImole's official logo, no code)
     assets/app-icon-light.png, assets/app-icon-dark.png, assets/app-icon-special.png,
     assets/app-icon-special2.png, assets/app-icon-siimole.png
@@ -47,6 +48,8 @@ VARIANTS = {
                 "private/app-icon-special-1024.png", "../packaging/macos/private/app-icon-special.png", False),
     "special2": (os.path.join(PRIVATE, "STsoftwaretoolLOGOspecial2.png"), (255, 255, 255, 46),
                  "private/app-icon-special2-1024.png", "../packaging/macos/private/app-icon-special2.png", False),
+    "special3": (os.path.join(PRIVATE, "logoUpdatedBlackBlur.png"), (255, 255, 255, 46),
+                 "private/app-icon-special3-1024.png", "../packaging/macos/private/app-icon-special3.png", False),
     # SIImole's official logo (a blue star on black): free for everyone, no code
     "siimole": (os.path.join(ASSETS, "SIImoleOFClogoUPDATED01 copy.png"), (255, 255, 255, 46),
                 "app-icon-siimole-1024.png", "app-icon-siimole.png", 0.08),
