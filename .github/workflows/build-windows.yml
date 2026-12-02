@@ -147,10 +147,17 @@ jobs:
           # The glass theme too (solid backdrop on Windows)
           $env:ST_SMOKE_SHOTS = "$PWD\build\shots\glass"
           $env:ST_SMOKE_THEME = 'glass'
+          $env:ST_SMOKE_LOG = "$env:RUNNER_TEMP\glass-test.log"
           Remove-Item Env:ST_SMOKE_TOR, Env:ST_SMOKE_HTTPS
           $app = Start-Process $exe -PassThru
           if (-not $app.WaitForExit(600000)) { $app.Kill(); throw "Glass smoke test timed out" }
-          if ($app.ExitCode -ne 0) { throw "Glass smoke test failed (exit $($app.ExitCode))" }
+          if (Test-Path $env:ST_SMOKE_LOG) { Get-Content $env:ST_SMOKE_LOG | Where-Object { $_ -match 'SMOKE|Error|Traceback|line|File' } }
+          if ($app.ExitCode -ne 0) {
+            $crash = "$env:ST_SMOKE_LOG.crash.txt"
+            if (Test-Path $crash) { Write-Host "--- crash report ---"; Get-Content $crash }
+            throw "Glass smoke test failed (exit $($app.ExitCode))"
+          }
+          Remove-Item Env:ST_SMOKE_LOG
 
       - name: Terminal shell, then Settings › Delete ST-SoftwareTool
         shell: pwsh

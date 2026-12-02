@@ -93,6 +93,13 @@ def _smoke_test(app, window, seconds: float) -> None:
                         pass
         sys.stdout = _Tee(sys.stdout)
         sys.stderr = _Tee(sys.stderr)
+        try:        # a hard crash (fatal error, stack overflow): Python's own report, all threads
+            import faulthandler
+            _smoke_fault_file = open(log_path + ".crash.txt", "w", encoding="utf-8")
+            faulthandler.enable(file=_smoke_fault_file, all_threads=True)
+            globals()['_smoke_fault_file'] = _smoke_fault_file
+        except Exception:
+            pass
 
     def hook(etype, value, tb):
         errors.append(''.join(traceback.format_exception(etype, value, tb)))
@@ -486,7 +493,7 @@ def _smoke_test(app, window, seconds: float) -> None:
         from core.hotkeys import HotkeyManager
         from core import automation as auto
         fired = []
-        hk = HotkeyManager()
+        hk = window._smoke_hotkeys = HotkeyManager()      # kept: Windows may still call it
         hk.pressed.connect(fired.append)
         problems = hk.set({'smoke': 'ctrl+alt+shift+f9'})
         auto._keys('ctrl+alt+shift+f9')

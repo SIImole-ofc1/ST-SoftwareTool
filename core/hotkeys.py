@@ -12,7 +12,9 @@ Shortcuts are written like the automation steps': "cmd+shift+1", "ctrl+alt+t".
 from __future__ import annotations
 
 import ctypes
+import itertools
 import sys
+import weakref
 from typing import Dict, Optional
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QObject, Signal
@@ -35,9 +37,9 @@ def _fourcc(s: str) -> int:
 
 
 class _WinFilter(QAbstractNativeEventFilter):
-    def __init__(self, on_hotkey):
-        super().__init__()
-        self._on_hotkey = on_hotkey
+    """Windows: catches WM_HOTKEY. ONE for the whole app, installed once and never freed —
+    Qt keeps calling a native event filter for every message, so it must outlive every
+    HotkeyManager; managers sign up in _MANAGERS (weakly) instead."""
 
     def nativeEventFilter(self, event_type, message):
         try:
@@ -45,11 +47,26 @@ class _WinFilter(QAbstractNativeEventFilter):
                 from ctypes import wintypes
                 msg = wintypes.MSG.from_address(int(message))
                 if msg.message == 0x0312:                       # WM_HOTKEY
-                    self._on_hotkey(int(msg.wParam))
+                    num = int(msg.wParam)
+                    for manager in list(_MANAGERS):
+                        if num in manager._ids:
+                            manager._fire(num)
                     return True, 0
         except Exception:
             pass
         return False, 0
+
+
+_FILTER: Optional[_WinFilter] = None
+_MANAGERS: 'weakref.WeakSet' = weakref.WeakSet()
+_NUMBERS = itertools.count(1)            # hot-key ids, unique across all managers
+
+
+def _win_filter_installed() -> None:
+    global _FILTER
+    if _FILTER is None:
+        _FILTER = _WinFilter()
+        QCoreApplication.instance().installNativeEventFilter(_FILTER)
 
 
 class HotkeyManager(QObject):
@@ -60,10 +77,9 @@ class HotkeyManager(QObject):
         super().__init__(parent)
         self._ids: Dict[int, str] = {}          # numeric id -> key (automation id)
         self._refs: Dict[int, object] = {}      # numeric id -> Carbon ref (macOS)
-        self._next = 1
         self._installed = False
         self._handler = None                    # keeps the C callback alive
-        self._filter = None
+        _MANAGERS.add(self)
 
     # ── public ────────────────────────────────────────────────────────────────
 
@@ -96,8 +112,7 @@ class HotkeyManager(QObject):
         if not mods and name not in {f'f{i}' for i in range(1, 13)}:
             return 'Use at least one of cmd / ctrl / option / shift (or a function key)' if IS_MAC \
                 else 'Use at least one of Ctrl / Alt / Shift / Win (or a function key)'
-        num = self._next
-        self._next += 1
+        num = next(_NUMBERS)
         if IS_MAC:
             err = self._mac_register(num, mods, name)
         elif IS_WINDOWS:
@@ -168,9 +183,7 @@ class HotkeyManager(QObject):
     # Windows ----------------------------------------------------------------
 
     def _win_register(self, num: int, mods, name: str) -> Optional[str]:
-        if self._filter is None:
-            self._filter = _WinFilter(self._fire)
-            QCoreApplication.instance().installNativeEventFilter(self._filter)
+        _win_filter_installed()
         vk = auto.win_vk(name)
         if vk is None:
             return f'Unknown key "{name}"'
