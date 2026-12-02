@@ -78,8 +78,12 @@ def system_accent(dark: bool) -> str:
 class MacBackdrop:
     """Frosted glass behind the main window (the Glass theme on macOS)."""
 
-    def __init__(self, widget):
+    def __init__(self, widget, on_radius_ready=None):
         self._widget = widget
+        self.radius_control = False      # True when the Blur slider sets the real blur
+        self._radius = None              # the radius wanted (None: blur off)
+        self._tries = 0
+        self._on_radius_ready = on_radius_ready
         self._blur = mac_appkit.BlurBackdrop(material="window")
 
     @property
@@ -93,11 +97,47 @@ class MacBackdrop:
     def apply(self, enabled: bool, blur: int, dark: bool) -> bool:
         """Show / hide the backdrop. Returns True when native blur is active."""
         if not enabled:
+            self._radius = None
             self._blur.update(False, transparent_titlebar=False)
             return False
         if not native_blur_supported() or not self._blur.attach(int(self._widget.winId())):
             return False
-        return self._blur.update(True, NATIVE_BLUR_ALPHA, dark, transparent_titlebar=True)
+        ok = self._blur.update(True, NATIVE_BLUR_ALPHA, dark, transparent_titlebar=True)
+        self._radius = native_blur_radius(blur) if ok else None
+        if ok and self._blur.set_blur_radius(self._radius):
+            self.radius_control = True
+        elif ok:
+            # macOS builds the blur's layers only once the window has been drawn: try again
+            # in a moment (and restyle then, see on_radius_ready)
+            self._tries = 0
+            self._retry_radius()
+        return ok
+
+    def _retry_radius(self) -> None:
+        from PySide6.QtCore import QTimer
+        if self._radius is None or self._tries >= 12:
+            return
+        self._tries += 1
+
+        def attempt():
+            if self._radius is None:
+                return
+            if self._blur.set_blur_radius(self._radius):
+                was = self.radius_control
+                self.radius_control = True
+                if not was and self._on_radius_ready is not None:
+                    self._on_radius_ready()
+            else:
+                self._retry_radius()
+        QTimer.singleShot(150, attempt)
+
+    def refresh_radius(self) -> None:
+        """Set the radius again (macOS may rebuild the blur, e.g. when the window is shown
+        again or moves to another screen)."""
+        if self._radius is not None and self._blur.attached:
+            if not self._blur.set_blur_radius(self._radius):
+                self._tries = 0
+                self._retry_radius()
 
 
 def rounded_mask_png(radius: float, scale: float = 2.0, margin: float = 0.0) -> bytes:
@@ -181,11 +221,21 @@ def frost(blur: int) -> float:
     return max(0.0, min(1.0, blur / 100.0))
 
 
-def window_tint_alpha(blur: int, native: bool) -> float:
-    """How opaque the window's tint over the blurred desktop is: clear glass → thin tint,
-    fully frosted → milky."""
+def native_blur_radius(blur: int) -> float:
+    """The native blur's radius for the Blur slider: 0 = clear glass (no blur), about 70 =
+    macOS's own strength (30), 100 = fully frosted."""
+    return round(48.0 * frost(blur) ** 1.5, 1)
+
+
+def window_tint_alpha(blur: int, native: bool, radius_control: bool = False) -> float:
+    """How opaque the window's tint over the desktop is.
+    radius_control (the Blur slider sets the real blur): a little more tint for clear glass,
+    so text stays readable over a sharp desktop. Without it (the blur's strength can't be
+    changed on this Mac): the slider sets how milky the tint is instead."""
     if not native:
         return 1.0
+    if radius_control:
+        return 0.34 + 0.20 * (1.0 - frost(blur))
     return 0.22 + 0.48 * frost(blur)
 
 
@@ -227,7 +277,8 @@ def window_tint(gloss: int, blur: int, dark: bool | None = None) -> tuple:
 
 
 def build_qss(gloss: int, blur: int, native: bool, dark: bool | None = None,
-              accent: str | None = None, painted_backdrop: bool = False) -> str:
+              accent: str | None = None, painted_backdrop: bool = False,
+              radius_control: bool = False) -> str:
     """painted_backdrop: the window paints its own frosted backdrop and tint (Windows), so
     its stylesheet background stays transparent."""
     dark = is_dark() if dark is None else dark
@@ -235,7 +286,7 @@ def build_qss(gloss: int, blur: int, native: bool, dark: bool | None = None,
     g = max(0, min(100, gloss)) / 100.0
     A, L, S = p["accent"], p["light"], p["shade"]
 
-    tint = window_tint_alpha(blur, native)
+    tint = window_tint_alpha(blur, native, radius_control)
     win_top = _rgba(_mix(p["base"], p["base_hi"], 0.4 + 0.6 * g), tint)
     win_bot = _rgba(p["base"], tint)
     window_bg = f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {win_top}, stop:1 {win_bot})"

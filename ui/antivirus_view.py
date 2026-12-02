@@ -385,14 +385,16 @@ class AntivirusView(QWidget):
         filter_row = QHBoxLayout()
         filter_row.addWidget(QLabel('Found in:'))
         self._found_in = QComboBox()
-        self._found_in.setMinimumWidth(320)
+        self._found_in.setMinimumWidth(200)
         self._found_in.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self._found_in.currentIndexChanged.connect(self._on_found_in)
         filter_row.addWidget(self._found_in)
         filter_row.addStretch()
         tip = QLabel('Tip: select several rows (⇧ / ⌘ / Ctrl) to quarantine them together')
         tip.setStyleSheet('color: #888888; font-size: 10px;')
-        filter_row.addWidget(tip)
+        tip.setWordWrap(True)                        # wraps instead of forcing the window wide
+        tip.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        filter_row.addWidget(tip, 1)
         root.addLayout(filter_row)
 
         splitter = QSplitter(Qt.Horizontal)

@@ -380,6 +380,11 @@ class GUIView(QWidget):
         root.setSpacing(0)
 
         self.tabs = QTabWidget()
+        # Every tab stays visible however narrow the window is: names are shortened with "…"
+        # (the full name shows on hover) instead of scroll arrows hiding tabs
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.setElideMode(Qt.ElideRight)
+        self.tabs.tabBar().setExpanding(False)
         root.addWidget(self.tabs)
 
         self.tabs.addTab(self._tab_apps(),        "App Manager")
@@ -405,6 +410,38 @@ class GUIView(QWidget):
         if self._vpn_view is not None:
             self.tabs.addTab(self._vpn_view, "VPN")
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
+        for i in range(self.tabs.count()):           # the full name, when it's shortened with "…"
+            self.tabs.setTabToolTip(i, self.tabs.tabText(i).replace('  ★', ''))
+        self._tabs_compact = False
+        self._tabs_natural = 0
+
+    # only the padding: a font set here would be drawn at a different size than Qt measures
+    # the tab with, and the name would be cut off after all
+    _COMPACT_TABS = "QTabBar::tab { padding-left: 5px; padding-right: 5px; margin-right: 0px; }"
+
+    def _fit_tabs(self) -> None:
+        """When the tab names don't fit the window, the tabs get less padding, so the full names
+        still fit (only when even that is too wide are they shortened with "…"); with room
+        again, the normal look comes back."""
+        bar = self.tabs.tabBar()
+        room = self.tabs.width() - 6
+        if room <= 0:
+            return
+        if not self._tabs_compact:
+            natural = bar.sizeHint().width()
+            if natural > room:
+                self._tabs_natural = natural
+                self._tabs_compact = True
+                bar.setStyleSheet(self._COMPACT_TABS)
+        elif room >= self._tabs_natural:
+            self._tabs_compact = False
+            bar.setStyleSheet("")
+            self._fit_tabs()                          # the theme may have changed meanwhile
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, '_tabs_compact'):
+            self._fit_tabs()
 
     # ── tab: App Manager ──────────────────────────────────────────────────────
 
@@ -591,6 +628,7 @@ class GUIView(QWidget):
             "Protected devices (CPU, GPU, Monitor, System, Disk) cannot be disabled."
         )
         notice.setStyleSheet("font-size: 10px;")
+        notice.setWordWrap(True)                     # wraps instead of forcing the window wide
         bar.addWidget(self.dev_disable_btn)
         bar.addWidget(self.dev_enable_btn)
         bar.addStretch()
@@ -1211,6 +1249,7 @@ class GUIView(QWidget):
                 scroll = QScrollArea()
                 scroll.setWidgetResizable(True)
                 scroll.setFrameShape(QScrollArea.NoFrame)
+                scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # fits the width
                 inner = QWidget()
                 lay = QVBoxLayout(inner)
                 lay.setContentsMargins(4, 4, 8, 4)
@@ -1480,6 +1519,7 @@ class GUIView(QWidget):
             if key not in self._settings_pages:
                 continue                          # nothing in it on this system (e.g. Homebrew)
             scroll, lay = self._settings_pages[key]
+            self._fit_settings_page(scroll.widget())
             lay.addStretch()
             self._settings_stack.addWidget(scroll)
             item = QListWidgetItem(label.replace('&&', '&'))
@@ -1505,6 +1545,57 @@ class GUIView(QWidget):
         bar.addWidget(btn_apply)
         root.addLayout(bar)
         return outer
+
+    @staticmethod
+    def _fit_settings_page(page: QWidget) -> None:
+        """Let a Settings page shrink to the window's width: an option written as
+        "Title  —  what it does" keeps the title and gets the explanation as a wrapping line
+        under it (a checkbox's own text can't wrap), and long notes wrap."""
+        from PySide6.QtWidgets import QAbstractButton, QBoxLayout, QCheckBox, QRadioButton
+
+        def where(widget):
+            """(vertical layout, index) of the line that holds `widget`."""
+            parent = widget.parentWidget()
+            if parent is None or parent.layout() is None:
+                return None
+            stack = [(parent.layout(), None, None)]
+            while stack:
+                lay, outer, outer_index = stack.pop()
+                for i in range(lay.count()):
+                    item = lay.itemAt(i)
+                    if item.widget() is widget:
+                        if isinstance(lay, QBoxLayout) and lay.direction() in (
+                                QBoxLayout.TopToBottom, QBoxLayout.BottomToTop):
+                            return lay, i
+                        if outer is not None and isinstance(outer, QBoxLayout) and \
+                                outer.direction() in (QBoxLayout.TopToBottom, QBoxLayout.BottomToTop):
+                            return outer, outer_index
+                        return None
+                    if item.layout() is not None:
+                        stack.append((item.layout(), lay, i))
+            return None
+
+        for button in page.findChildren(QAbstractButton):
+            if not isinstance(button, (QCheckBox, QRadioButton)):
+                continue
+            text = button.text()
+            if '  —  ' not in text or len(text) < 40:
+                continue
+            title, desc = text.split('  —  ', 1)
+            spot = where(button)
+            if spot is None:
+                continue
+            lay, index = spot
+            button.setText(title)
+            note = QLabel(desc.replace('&&', '&'))
+            note.setWordWrap(True)
+            note.setStyleSheet("font-size: 10px; color: #888888;")
+            note.setContentsMargins(24, 0, 0, 2)
+            lay.insertWidget(index + 1, note)
+            button.setToolTip(desc.replace('&&', '&'))
+        for label in page.findChildren(QLabel):
+            if not label.wordWrap() and len(label.text()) > 45 and '<' not in label.text():
+                label.setWordWrap(True)
 
     def show_settings_section(self, key: str) -> None:
         """Open Settings at a section ('appearance', 'widgets', …)."""
@@ -1886,7 +1977,7 @@ class GUIView(QWidget):
                 c.setChecked(key in shown)
                 c.toggled.connect(changed(self._store_popup_sections))
                 self._popup_checks[key] = c
-                grid.addWidget(c, i // 3, i % 3)
+                grid.addWidget(c, i // 2, i % 2)           # two columns: fits narrow windows
             v.addLayout(grid)
         return holder
 

@@ -31,6 +31,9 @@ class ColorButton(QPushButton):
         self._value, self._on_change, self._title = value or '', on_change, title
         self._allow_auto = allow_auto
         self.setIconSize(QSize(16, 16))
+        if not allow_auto:          # a swatch: narrow, whatever minimum width the theme gives buttons
+            self.setStyleSheet("min-width: 0px; padding-left: 6px; padding-right: 6px;")
+            self.setFixedWidth(40)
         self.clicked.connect(self._pick)
         self._show()
 

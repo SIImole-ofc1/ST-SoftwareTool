@@ -184,18 +184,17 @@ class StartupView(QWidget):
         root.addLayout(top)
 
         # ── legend bar (colour guide) ─────────────────────────────────────────
-        legend = QHBoxLayout()
-        legend.setSpacing(14)
+        # one wrapping line of text, so a narrow window puts it on two lines instead of
+        # forcing the window wide
+        parts = []
         for label, entry_type in _LEGEND:
             color = self._mgr.TYPE_COLORS[entry_type]
-            dot = QLabel('●')
-            dot.setStyleSheet(f'color: {color}; font-size: 12px;')
-            lbl = QLabel(label)
-            lbl.setStyleSheet('font-size: 10px;')
-            legend.addWidget(dot)
-            legend.addWidget(lbl)
-        legend.addStretch()
-        root.addLayout(legend)
+            parts.append(f'<span style="color:{color}; font-size:12px;">●</span>'
+                         f'&nbsp;<span style="font-size:10px;">{label.replace(" ", "&nbsp;")}</span>')
+        legend = QLabel(' &nbsp;&nbsp;&nbsp; '.join(parts))
+        legend.setTextFormat(Qt.RichText)
+        legend.setWordWrap(True)
+        root.addWidget(legend)
 
         # ── splitter ──────────────────────────────────────────────────────────
         splitter = QSplitter(Qt.Horizontal)
@@ -251,8 +250,9 @@ class StartupView(QWidget):
 
         note = QLabel(self._mgr.TOGGLE_NOTE)
         note.setStyleSheet('color: #666666; font-size: 10px;')
-        bar.addStretch()
-        bar.addWidget(note)
+        note.setWordWrap(True)                       # wraps instead of forcing the window wide
+        note.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        bar.addWidget(note, 1)
         bar.addWidget(self._count_lbl)
         root.addLayout(bar)
 

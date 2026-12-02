@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon, QMenu, QApplication,
 )
 from PySide6.QtGui import QAction, QKeySequence, QIcon, QFont, QPixmap, QCursor
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QEvent
 from core import mac_appkit
 from . import glass
 from .terminal_widget import TerminalWidget
@@ -34,7 +34,7 @@ class MainWindow(QMainWindow):
 
         # Glass theme (macOS): the window must be translucent before its native window
         # exists. Opaque themes paint a solid background, so they look the same.
-        self._backdrop = glass.MacBackdrop(self)
+        self._backdrop = glass.MacBackdrop(self, on_radius_ready=self._glass_radius_ready)
         self._win_glass = False          # Windows: Glass paints the frosted wallpaper itself
         self._glass_native = glass.native_blur_supported()
         if self._glass_native:
@@ -754,6 +754,17 @@ class MainWindow(QMainWindow):
             self.terminal.set_theme(glass.THEME_KEY, keep_output=True)
             self.gui.set_perf_theme(glass.THEME_KEY)
 
+    def _glass_radius_ready(self):
+        """macOS: the Blur slider now sets the real blur — restyle with the matching tint."""
+        if self.manager.settings.get("theme") == glass.THEME_KEY:
+            self._apply_theme()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.ActivationChange, QEvent.WindowStateChange) \
+                and self.manager.settings.get("theme") == glass.THEME_KEY:
+            self._backdrop.refresh_radius()      # macOS may have rebuilt the blur
+
     def paintEvent(self, event):
         if self._win_glass:
             # Windows Glass: the desktop wallpaper behind the window, frosted, then the tint
@@ -796,7 +807,8 @@ class MainWindow(QMainWindow):
                 self.update()
                 return
             native = self._backdrop.apply(True, blur, dark) if self.isVisible() else self._glass_native
-            self.setStyleSheet(glass.build_qss(gloss, blur, native, dark))
+            self.setStyleSheet(glass.build_qss(gloss, blur, native, dark,
+                                               radius_control=self._backdrop.radius_control))
             return
         self._win_glass = False
         self._backdrop.apply(False, 0, True)
