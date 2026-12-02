@@ -440,7 +440,7 @@ def _smoke_test(app, window, seconds: float) -> None:
                 errors.append("Opening the app again did not show the window")
         QTimer.singleShot(3000, after_reopen)
 
-    # ST_SMOKE_ICON=light|dark|auto (macOS): choose the app icon like Settings › App Icon does,
+    # ST_SMOKE_ICON=light|dark|siimole|auto (macOS): choose the app icon like Settings › App Icon does,
     # then check the Dock / bundle icon. ST_SMOKE_ICON_SHOT=<png> also screenshots the screen.
     icon_choice = os.environ.get("ST_SMOKE_ICON")
     if icon_choice and sys.platform == "darwin":
@@ -456,9 +456,10 @@ def _smoke_test(app, window, seconds: float) -> None:
             style = getattr(window, '_icon_style', None)
             print(f"SMOKE app icon choice={icon_choice!r} style={style!r} "
                   f"bundle_custom_icon={custom}", flush=True)
-            if icon_choice in ('light', 'dark') and style != icon_choice:
+            from ui.app_icon import CUSTOM, PLAIN
+            if icon_choice in PLAIN and style != icon_choice:
                 errors.append(f"App icon is {style}, expected {icon_choice}")
-            if bundle and custom != (style == 'dark'):
+            if bundle and custom != (style in CUSTOM):
                 errors.append("The app's Finder / Launchpad icon was not updated")
             shot = os.environ.get("ST_SMOKE_ICON_SHOT")
             if shot:

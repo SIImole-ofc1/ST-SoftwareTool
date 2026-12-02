@@ -1,4 +1,5 @@
-"""macOS app icon: the light or the dark rounded ST logo, or the special icon (Settings › App Icon).
+"""macOS app icon: the light or the dark rounded ST logo, SIImole's official logo, or a special
+icon (Settings › App Icon).
 
 The special icons are locked until the user types their code (unlock()): Special's code is
 shown after pressing Download on the website, Special 2's is handed out elsewhere. Their
@@ -25,8 +26,9 @@ from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from core import mac_appkit, vault
 from core.osinfo import mac_app_bundle
 
-CHOICES = ('auto', 'light', 'dark', 'special', 'special2')
-CUSTOM = ('dark', 'special', 'special2')    # carried by the app bundle as a custom icon
+CHOICES = ('auto', 'light', 'dark', 'siimole', 'special', 'special2')
+PLAIN = ('light', 'dark', 'siimole')        # always available (no code)
+CUSTOM = ('dark', 'siimole', 'special', 'special2')    # carried by the app bundle as a custom icon
 SPECIALS = ('special', 'special2')
 
 # SHA-256 of each unlock code (lower-case), so the codes aren't sitting in the app as text
@@ -67,7 +69,7 @@ def unlock(settings: dict, code: str) -> str | None:
 
 
 def icon_data(style: str, settings: dict | None = None) -> bytes | None:
-    """The picture of an icon style: light / dark / special / special2."""
+    """The picture of an icon style: light / dark / siimole / special / special2."""
     if style in SPECIALS:
         return vault.special(style, _keys(settings or {}).get(style))
     return vault.data(f'app-icon-{style}.png')
@@ -112,7 +114,7 @@ def system_wants_dark() -> bool:
 
 
 def resolve(choice: str, settings: dict | None = None) -> str:
-    if choice in ('light', 'dark'):
+    if choice in PLAIN:
         return choice
     if choice in SPECIALS and settings is not None and special_unlocked(settings, choice):
         return choice
@@ -124,7 +126,8 @@ def _custom_icon_present(bundle: str) -> bool:
 
 
 def apply(settings: dict) -> str:
-    """Show the icon chosen in settings['app_icon'] (auto / light / dark / special). Returns
+    """Show the icon chosen in settings['app_icon'] (auto / light / dark / siimole / special /
+    special2). Returns
     the style in effect. Remembers in settings['app_icon_bundle'] what the app bundle carries."""
     style = resolve(settings.get('app_icon', 'auto'), settings)
     raw = icon_data(style, settings)

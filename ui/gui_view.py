@@ -1216,9 +1216,10 @@ class GUIView(QWidget):
                 "Automatic  —  dark when your Mac uses dark icons or Dark Mode")
             self.rb_icon_light = QRadioButton("Light")
             self.rb_icon_dark  = QRadioButton("Dark")
+            self.rb_icon_siimole = QRadioButton("SIImole Icon")
             bg_icon = QButtonGroup(self)
             for rb, key in ((self.rb_icon_auto, None), (self.rb_icon_light, 'light'),
-                            (self.rb_icon_dark, 'dark')):
+                            (self.rb_icon_dark, 'dark'), (self.rb_icon_siimole, 'siimole')):
                 bg_icon.addButton(rb)
                 row = QHBoxLayout()
                 row.setSpacing(8)
@@ -1254,6 +1255,7 @@ class GUIView(QWidget):
             self._refresh_special_icon_row()
 
             {"light": self.rb_icon_light, "dark": self.rb_icon_dark,
+             "siimole": self.rb_icon_siimole,
              "special": self.rb_icon_special, "special2": self.rb_icon_special2}.get(
                 self.manager.settings.get("app_icon", "auto"), self.rb_icon_auto).setChecked(True)
             for rb, _preview in self._special_rows.values():
@@ -2179,6 +2181,7 @@ class GUIView(QWidget):
             self.manager.settings["app_icon"] = (
                 "light" if self.rb_icon_light.isChecked() else
                 "dark" if self.rb_icon_dark.isChecked() else
+                "siimole" if self.rb_icon_siimole.isChecked() else
                 "special" if self.rb_icon_special.isChecked() else
                 "special2" if self.rb_icon_special2.isChecked() else "auto")
 

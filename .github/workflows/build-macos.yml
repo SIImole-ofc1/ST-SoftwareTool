@@ -260,6 +260,8 @@ jobs:
           grep -q "SMOKE app icon choice='dark' style='dark' bundle_custom_icon=True" build/icon1.log
           ls -la@ /tmp/ST-icon-test.app
           ST_SMOKE_TEST=6 "$bin" | tee build/icon2.log          # starts fine with the custom icon
+          ST_SMOKE_TEST=6 ST_SMOKE_ICON=siimole ST_SMOKE_ICON_SHOT=build/icon-shots/dock-siimole.png "$bin" | tee build/icon4.log
+          grep -q "SMOKE app icon choice='siimole' style='siimole' bundle_custom_icon=True" build/icon4.log
           ST_SMOKE_TEST=6 ST_SMOKE_ICON=light ST_SMOKE_ICON_SHOT=build/icon-shots/dock-light.png "$bin" | tee build/icon3.log
           grep -q "SMOKE app icon choice='light' style='light' bundle_custom_icon=False" build/icon3.log
 

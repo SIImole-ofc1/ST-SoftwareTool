@@ -8,8 +8,9 @@ writes
     packaging/macos/app-icon-dark-1024.png  dark icon
     packaging/macos/app-icon-special-1024.png   special icon (unlocked with a code)
     packaging/macos/app-icon-special2-1024.png  second special icon (another code)
+    packaging/macos/app-icon-siimole-1024.png   SIImole icon (SIImole's official logo, no code)
     assets/app-icon-light.png, assets/app-icon-dark.png, assets/app-icon-special.png,
-    assets/app-icon-special2.png
+    assets/app-icon-special2.png, assets/app-icon-siimole.png
                                             512 px copies the app shows in the Dock / Finder
                                             (Settings › App Icon, ui/app_icon.py)
 
@@ -30,7 +31,8 @@ SIZE, BODY, RADIUS = 1024, 824, 185      # Apple's macOS icon grid
 SS = 2                                    # supersampling for smooth corners
 
 VARIANTS = {
-    # name: (logo, hairline edge colour, 1024 output, 512 runtime copy, crop the ST layout).
+    # name: (logo, hairline edge colour, 1024 output, 512 runtime copy, crop): crop True = the
+    # ST layout, False = the whole picture, a number = zoom in by cutting that share off each side.
     # The dark and special originals are large, so they live here, not in assets/, and are
     # not copied into every download.
     "light":   (os.path.join(ASSETS, "STsoftwareterminalLOGO.png.png"), (0, 0, 0, 38),
@@ -45,13 +47,20 @@ VARIANTS = {
                 "private/app-icon-special-1024.png", "../packaging/macos/private/app-icon-special.png", False),
     "special2": (os.path.join(PRIVATE, "STsoftwaretoolLOGOspecial2.png"), (255, 255, 255, 46),
                  "private/app-icon-special2-1024.png", "../packaging/macos/private/app-icon-special2.png", False),
+    # SIImole's official logo (a blue star on black): free for everyone, no code
+    "siimole": (os.path.join(ASSETS, "SIImoleOFClogoUPDATED01 copy.png"), (255, 255, 255, 46),
+                "app-icon-siimole-1024.png", "app-icon-siimole.png", 0.08),
 }
 
 
-def make_icon(logo_file: str, edge_colour, st_crop: bool = True) -> Image.Image:
+def make_icon(logo_file: str, edge_colour, st_crop=True) -> Image.Image:
     logo = Image.open(logo_file).convert("RGBA")
     logo = logo.resize((1024, 1024), Image.LANCZOS)
-    if st_crop:
+    if isinstance(st_crop, float):
+        # a centred picture: zoom in so it fills the icon
+        crop = int(1024 * st_crop)
+        logo = logo.crop((crop, crop, 1024 - crop, 1024 - crop))
+    elif st_crop:
         # The ST logos share one layout (the red block sits at the same place on a square
         # canvas): zoom in a little so the mark fills the icon.
         crop = int(1024 * 0.13)
