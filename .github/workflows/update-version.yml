@@ -1,7 +1,11 @@
 name: Auto-update website version
 
-# "released": a release is published as the latest, or a pre-release is turned into one.
-# Not on pre-releases: the label must only change once the downloads serve that version.
+# Runs when a release goes live: "released" = published as the latest, or a pre-release turned
+# into one (gh release edit vX --prerelease=false --latest). Not on pre-releases: the website
+# and the Windows updater must only point at a version once its downloads are all there.
+# On main it sets:
+#   index.html            the version label next to the download buttons (.gh-version spans)
+#   download/latest.json  what the Windows app's updater offers (falls back to it)
 on:
   release:
     types: [released]
@@ -13,11 +17,13 @@ jobs:
       contents: write
 
     steps:
+      # main, not the release's tag: the commit goes on top of the current website
       - uses: actions/checkout@v4
         with:
+          ref: main
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Update version in index.html
+      - name: Update the website label and latest.json
         env:
           VERSION: ${{ github.event.release.tag_name }}  # via env, never pasted into the script
         run: |
@@ -26,10 +32,11 @@ jobs:
             echo "::error::Release tag '$VERSION' is not a plain version like v1.0.23"
             exit 1
           fi
-          # Replace content of every .gh-version span
           sed -i 's|<span class="gh-version">[^<]*</span>|<span class="gh-version">'"$VERSION"'</span>|g' index.html
-          echo "Updated index.html to $VERSION"
-          grep 'gh-version' index.html | head -3
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/ST-SoftwareTool-Setup.exe"
+          printf '{\n    "version":  "%s",\n    "url":  "%s"\n}\n' "${VERSION#v}" "$url" > download/latest.json
+          python3 -c "import json; d = json.load(open('download/latest.json')); print('latest.json:', d)"
+          grep -o '<span class="gh-version">[^<]*</span>' index.html | sort | uniq -c
 
       - name: Commit and push
         env:
@@ -37,10 +44,15 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add index.html
+          git add index.html download/latest.json
           if git diff --cached --quiet; then
             echo "No changes to commit (version already up to date)"
-          else
-            git commit -m "chore: bump website version to $VERSION"
-            git push origin main
+            exit 0
           fi
+          git commit -m "Website and latest.json: $VERSION is out"
+          for attempt in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep 5
+          done
+          echo "::error::Could not push the website update"
+          exit 1
