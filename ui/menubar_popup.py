@@ -4,18 +4,20 @@ Shows live performance, more system details (cores, memory, disk, network, batte
 apps), the VPN state with a connect button, the desktop-widget switch and Open / Quit. Closes
 again when the user clicks anywhere else.
 
-It is a panel that takes the keyboard focus, not a Qt popup: while ST's window is closed ST
-has no Dock icon, and macOS takes the front away from such an app a moment later unless one
-of its windows has the focus — which closed a popup right after it opened (it took a second
-click). It closes itself: a click outside it (in another app, on the desktop or in another ST
-window), Esc, or a click on the menu-bar icon.
+It is a panel that takes the keyboard focus without making ST the active app (like the
+panels of other menu-bar apps): it opens on the Space the user is on — also over an app in
+full screen — instead of macOS switching to ST's Space, the desktop (core/mac_appkit
+.show_menu_bar_panel). It closes itself: a click outside it (in another app, on the desktop
+or in another ST window — it loses the focus), Esc, or a click on the menu-bar icon.
 """
 from __future__ import annotations
 
+import os
 import time
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (QColor, QCursor, QGuiApplication, QLinearGradient, QPainter,
+                           QPainterPath, QPen)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLabel, QPushButton,
                                QVBoxLayout, QWidget)
 
@@ -57,6 +59,13 @@ class MenuBarPopup(QWidget):
         self._details_timer.setInterval(perf_mode.interval(2000))   # Performance mode: 4 s
         self._details_timer.timeout.connect(self._refresh_details)
         self._details_busy = False
+        # Shown without making ST active (show_below), it hears of no click in another app:
+        # watch for one (and for another app coming to the front) while it is open
+        self._outside = QTimer(self)
+        self._outside.setInterval(100)
+        self._outside.timeout.connect(self._watch_outside)
+        self._armed = False
+        self._front_at_open = None
 
         # VPN (shown once the VPN is available on this Mac)
         self._vpn_row = QWidget()
@@ -84,8 +93,10 @@ class MenuBarPopup(QWidget):
         buttons.setContentsMargins(16, 4, 16, 0)
         self._open_btn = QPushButton('Open ST-SoftwareTool')
         self._quit_btn = QPushButton('Quit')
-        self._open_btn.clicked.connect(lambda: (self.hide(), self.open_app.emit()))
-        self._quit_btn.clicked.connect(lambda: (self.hide(), self.quit_app.emit()))
+        self._open_btn.clicked.connect(lambda: (self._keep_st_in_front(), self.hide(),
+                                                self.open_app.emit()))
+        self._quit_btn.clicked.connect(lambda: (self._keep_st_in_front(), self.hide(),
+                                                self.quit_app.emit()))
         buttons.addWidget(self._open_btn, 1)
         buttons.addWidget(self._quit_btn)
         root.addLayout(buttons)
@@ -172,14 +183,72 @@ class MenuBarPopup(QWidget):
         y = max(area.top() + 2, y)
         self.move(QPoint(x, y))
         self.show()
-        self.raise_()
-        self.activateWindow()            # the focus keeps ST in front (see the module doc)
+        self.native_panel = False
+        from core.osinfo import IS_MAC
+        if IS_MAC and QGuiApplication.platformName() == 'cocoa':
+            # over every window, on the Space the user is on (full-screen apps too), with the
+            # keyboard focus but without making ST the active app (see the module doc). Not
+            # raise_(): on macOS that also activates the app.
+            from core import mac_appkit
+            self.native_panel = mac_appkit.show_menu_bar_panel(int(self.winId()))
+            if self.native_panel:
+                self._armed = False      # (the click that opened it may still be held down)
+                self._front_at_open = mac_appkit.frontmost_app_pid()
+                self._outside.start()
+        if not self.native_panel:
+            self.raise_()
+            self.activateWindow()
+
+    def _keep_st_in_front(self) -> None:
+        self._front_at_open = None                   # Open / Quit: ST itself goes on
+
+    def _hand_back_focus(self) -> None:
+        """Closed with Esc or the menu-bar icon: the app that was in front when the panel
+        opened (e.g. one in full screen) gets the keyboard back. (A click into another app
+        already gives it the front.)"""
+        front = self._front_at_open
+        self._front_at_open = None
+        if not self.native_panel or front in (None, os.getpid()):
+            return
+        from core import mac_appkit
+        if mac_appkit.frontmost_app_pid() == os.getpid():
+            mac_appkit.activate_pid(front)
+
+    def _watch_outside(self) -> None:
+        """Close on a new click anywhere outside the panel (another app, the desktop, the
+        menu bar, another ST window), or when another app comes to the front."""
+        if not self.isVisible():
+            self._outside.stop()
+            return
+        from core import mac_appkit
+        if not mac_appkit.pressed_mouse_buttons():
+            self._armed = True
+        elif self._armed and not self.frameGeometry().contains(QCursor.pos()):
+            self.hide()
+            return
+        front = mac_appkit.frontmost_app_pid()
+        if front not in (None, self._front_at_open, os.getpid()):
+            self.hide()
+
+    native_panel = False      # shown without making ST the active app (show_below)
 
     # ── closing when the user clicks elsewhere ────────────────────────────────
 
     def _app_state(self, state) -> None:
-        if state != Qt.ApplicationActive and self.isVisible():
+        if state != Qt.ApplicationActive and self.isVisible() and not self.native_panel:
             self.hide()                  # another app, or the desktop, was clicked
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        # Shown without activating ST, it closes when it loses the keyboard focus: a click
+        # in another app, on the desktop or in another ST window
+        if (event.type() == QEvent.ActivationChange and self.native_panel
+                and self.isVisible() and not self.isActiveWindow()):
+            QTimer.singleShot(0, self._hide_if_inactive)
+
+    def _hide_if_inactive(self) -> None:
+        if self.isVisible() and not self.isActiveWindow():
+            self.hide()
 
     def eventFilter(self, obj, event) -> bool:
         # a click in another ST window (the main window, a desktop widget, …)
@@ -203,6 +272,8 @@ class MenuBarPopup(QWidget):
 
     def hideEvent(self, event) -> None:
         self.closed_at = time.monotonic()
+        self._outside.stop()
+        self._hand_back_focus()
         QApplication.instance().removeEventFilter(self)
         self._details_timer.stop()
         super().hideEvent(event)

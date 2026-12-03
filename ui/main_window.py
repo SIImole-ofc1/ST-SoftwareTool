@@ -189,7 +189,7 @@ class MainWindow(QMainWindow):
             return
         if time.monotonic() - popup.closed_at < 0.3:
             return   # this click on the icon is what just closed it
-        if QApplication.applicationState() != Qt.ApplicationActive:
+        if QApplication.applicationState() != Qt.ApplicationActive and not self._popup_native_ok():
             # Another app is in front: opening the panel makes macOS switch to ST, and that
             # switch closes the panel again at once (so it took a second click). Switch to ST
             # first and open the panel as soon as ST is in front.
@@ -198,6 +198,11 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(500, self._open_pending_popup)    # if the switch isn't reported
             return
         self._open_popup()
+
+    def _popup_native_ok(self) -> bool:
+        """The panel can open over the app in front without making ST active (macOS: then it
+        also opens over a full-screen app, instead of switching to ST's Space)."""
+        return IS_MAC and QApplication.platformName() == 'cocoa'
 
     def _popup_closed(self):
         # With no ST window open, macOS hands the front back to the previous app on its own a

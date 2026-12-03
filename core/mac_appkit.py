@@ -172,6 +172,91 @@ def float_as_notification(win_id: int) -> Optional[int]:
         return None
 
 
+POPUP_LEVEL = 101   # NSPopUpMenuWindowLevel: like the menus of other menu-bar icons
+
+
+def show_menu_bar_panel(win_id: int) -> bool:
+    """Show a panel (a Qt.Tool window; winId = its NSView) the way menu-bar apps show theirs:
+    on the Space the user is on — also over an app in full screen — above every window, with
+    the keyboard focus, but WITHOUT making ST the active app. Activating ST made macOS switch
+    to ST's own Space (the desktop) and so threw the user out of a full-screen app.
+    False if the window isn't a panel this can be done with (then nothing is changed)."""
+    if not IS_MAC:
+        return False
+    try:
+        vp = ctypes.c_void_p
+        window = _send(vp)(vp(int(win_id)), _sel(b'window'))
+        if not window or not _send(ctypes.c_bool, vp)(window, _sel(b'isKindOfClass:'),
+                                                      _cls(b'NSPanel')):
+            return False
+        mask = _send(ctypes.c_ulong)(window, _sel(b'styleMask'))
+        # NSWindowStyleMaskNonactivatingPanel: it can take the focus without activating ST
+        _send(None, ctypes.c_ulong)(window, _sel(b'setStyleMask:'), mask | (1 << 7))
+        # CanJoinAllSpaces | Transient | IgnoresCycle | FullScreenAuxiliary
+        _send(None, ctypes.c_ulong)(window, _sel(b'setCollectionBehavior:'), 1 | 8 | 64 | 256)
+        _send(None, ctypes.c_long)(window, _sel(b'setLevel:'), POPUP_LEVEL)
+        _send(None, ctypes.c_bool)(window, _sel(b'setHidesOnDeactivate:'), False)
+        _send(None, vp)(window, _sel(b'makeKeyAndOrderFront:'), None)
+        return True
+    except Exception as exc:
+        print(f'[menu bar] panel not shown natively: {exc}', file=sys.stderr)
+        return False
+
+
+def pressed_mouse_buttons() -> int:
+    """The mouse buttons held down right now, anywhere on screen (bit 0: left, 1: right)."""
+    if not IS_MAC:
+        return 0
+    try:
+        return int(_send(ctypes.c_ulong)(_cls(b'NSEvent'), _sel(b'pressedMouseButtons')))
+    except Exception:
+        return 0
+
+
+def frontmost_app_pid() -> Optional[int]:
+    """Process id of the app in front (the one whose menus are in the menu bar)."""
+    if not IS_MAC:
+        return None
+    try:
+        ws = _send(ctypes.c_void_p)(_cls(b'NSWorkspace'), _sel(b'sharedWorkspace'))
+        app = _send(ctypes.c_void_p)(ws, _sel(b'frontmostApplication'))
+        return int(_send(ctypes.c_int)(app, _sel(b'processIdentifier'))) if app else None
+    except Exception:
+        return None
+
+
+def activate_pid(pid: int) -> bool:
+    """Bring the app with this process id to the front again."""
+    if not IS_MAC:
+        return False
+    try:
+        app = _send(ctypes.c_void_p, ctypes.c_int)(
+            _cls(b'NSRunningApplication'), _sel(b'runningApplicationWithProcessIdentifier:'), pid)
+        return bool(app) and bool(_send(ctypes.c_bool, ctypes.c_ulong)(
+            app, _sel(b'activateWithOptions:'), 2))       # NSApplicationActivateIgnoringOtherApps
+    except Exception:
+        return False
+
+
+def window_state(win_id: int) -> dict:
+    """For checks: where a window is (key, on the active Space, level) and whether ST is the
+    active app."""
+    out = {}
+    if not IS_MAC:
+        return out
+    try:
+        vp = ctypes.c_void_p
+        window = _send(vp)(vp(int(win_id)), _sel(b'window'))
+        out['key'] = bool(_send(ctypes.c_bool)(window, _sel(b'isKeyWindow')))
+        out['visible'] = bool(_send(ctypes.c_bool)(window, _sel(b'isVisible')))
+        out['on_active_space'] = bool(_send(ctypes.c_bool)(window, _sel(b'isOnActiveSpace')))
+        out['level'] = int(_send(ctypes.c_long)(window, _sel(b'level')))
+        out['app_active'] = bool(_send(ctypes.c_bool)(_ns_app(), _sel(b'isActive')))
+    except Exception as exc:
+        out['error'] = str(exc)
+    return out
+
+
 # ── frosted glass (NSVisualEffectView) ───────────────────────────────────────
 
 class _NSRect(ctypes.Structure):
