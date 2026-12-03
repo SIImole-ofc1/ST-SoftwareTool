@@ -16,7 +16,7 @@ from . import glass
 
 
 def _theme_colors(theme: str) -> dict:
-    if theme == glass.THEME_KEY:
+    if glass.is_glass(theme):
         return glass.graph_colors()
     return _TC.get(theme, _TC["dark"])
 

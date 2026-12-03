@@ -654,6 +654,7 @@ class MainWindow(QMainWindow):
             ("High Contrast", "hc"),
             ("Classic", "win95"),
             ("Glass", "glass"),
+            ("Liquid Glass", "liquid"),
         ):
             a = QAction(label, self)
             a.triggered.connect(lambda _=False, k=key: self._set_theme(k))
@@ -742,27 +743,40 @@ class MainWindow(QMainWindow):
         self.gui.sync_theme_choice(theme)
         self._apply_theme()
 
+    def _glass_theme(self) -> str:
+        """The glass theme in use (Glass or Liquid Glass), else ''."""
+        theme = self.manager.settings.get("theme")
+        return theme if glass.is_glass(theme) else ''
+
     def _on_glass_changed(self):
-        """Gloss / blur slider moved in Settings — restyle live if glass is active."""
-        if self.manager.settings.get("theme") == glass.THEME_KEY:
+        """Glass Look changed in Settings — restyle live if a glass theme is active."""
+        theme = self._glass_theme()
+        if theme:
             self._apply_theme()
+            # the terminal's prompt is in the button colour: restyle it only when that changed
+            # (not on every slider step — it rebuilds its light rays)
+            accent = glass.look_accent(glass.look(self.manager.settings, theme), glass.is_dark())
+            if accent != getattr(self, '_terminal_accent', None):
+                self._terminal_accent = accent
+                self.terminal.set_theme(theme, keep_output=True)
 
     def _on_color_scheme_changed(self, *_):
-        # The glass theme follows macOS Light / Dark mode.
-        if self.manager.settings.get("theme") == glass.THEME_KEY:
+        # The glass themes follow the system's Light / Dark mode.
+        theme = self._glass_theme()
+        if theme:
             self._apply_theme()
-            self.terminal.set_theme(glass.THEME_KEY, keep_output=True)
-            self.gui.set_perf_theme(glass.THEME_KEY)
+            self.terminal.set_theme(theme, keep_output=True)
+            self.gui.set_perf_theme(theme)
 
     def _glass_radius_ready(self):
         """macOS: the Blur slider now sets the real blur — restyle with the matching tint."""
-        if self.manager.settings.get("theme") == glass.THEME_KEY:
+        if self._glass_theme():
             self._apply_theme()
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() in (QEvent.ActivationChange, QEvent.WindowStateChange) \
-                and self.manager.settings.get("theme") == glass.THEME_KEY:
+                and self._glass_theme():
             self._backdrop.refresh_radius()      # macOS may have rebuilt the blur
 
     def paint_glass_backdrop(self, p, widget) -> bool:
@@ -775,11 +789,11 @@ class MainWindow(QMainWindow):
         from PySide6.QtCore import QPoint, QRect, QRectF
         from PySide6.QtGui import QLinearGradient
         from ui import win_glass
-        gloss, blur = glass.settings_values(self.manager.settings)
+        lk = glass.look(self.manager.settings, self._glass_theme() or glass.THEME_KEY)
         rect = QRectF(widget.rect())
         win_glass.paint(p, QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size()), rect,
-                        0.35 + 0.65 * glass.frost(blur))
-        top, bottom = glass.window_tint(gloss, blur)
+                        glass.frost(lk['blur']), lk['saturation'] / 100.0)
+        top, bottom = glass.window_tint(lk['gloss'], lk['blur'], lk=lk)
         off = widget.mapTo(self, QPoint(0, 0)) if widget is not self else QPoint(0, 0)
         grad = QLinearGradient(0, -off.y(), 0, self.height() - off.y())   # the window's gradient
         grad.setColorAt(0, top)
@@ -803,24 +817,34 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self.manager.settings.get("theme") == glass.THEME_KEY and not self._backdrop.attached:
+        if self._glass_theme() and not self._backdrop.attached:
             self._apply_theme()   # the native backdrop needs an on-screen window
+
+    def _glass_qss(self, lk: dict, native: bool, dark: bool, painted: bool) -> str:
+        if lk['theme'] == glass.LIQUID_KEY:
+            from . import liquid_glass
+            return liquid_glass.build_qss(lk, native, dark, painted_backdrop=painted,
+                                          radius_control=self._backdrop.radius_control)
+        return glass.build_qss(lk['gloss'], lk['blur'], native, dark, painted_backdrop=painted,
+                               radius_control=self._backdrop.radius_control, lk=lk)
 
     def _apply_theme(self):
         theme = self.manager.settings.get("theme", "win95")
+        from . import nav_fx
+        nav_fx.set_liquid(theme == glass.LIQUID_KEY)   # the tab row's lens (Liquid Glass)
 
-        if theme == glass.THEME_KEY:
-            gloss, blur = glass.settings_values(self.manager.settings)
+        if glass.is_glass(theme):
+            lk = glass.look(self.manager.settings, theme)
             dark = glass.is_dark()
             if IS_WINDOWS:
                 # the frosted wallpaper + tint are painted in paintEvent()
                 self._win_glass = True
-                self.setStyleSheet(glass.build_qss(gloss, blur, True, dark, painted_backdrop=True))
+                self.setStyleSheet(self._glass_qss(lk, True, dark, painted=True))
                 self.update()
                 return
-            native = self._backdrop.apply(True, blur, dark) if self.isVisible() else self._glass_native
-            self.setStyleSheet(glass.build_qss(gloss, blur, native, dark,
-                                               radius_control=self._backdrop.radius_control))
+            native = self._backdrop.apply(True, lk['blur'], dark, glass.native_saturation(lk)) \
+                if self.isVisible() else self._glass_native
+            self.setStyleSheet(self._glass_qss(lk, native, dark, painted=False))
             return
         self._win_glass = False
         self._backdrop.apply(False, 0, True)

@@ -1270,16 +1270,19 @@ class GUIView(QWidget):
         self.rb_hc      = QRadioButton("High Contrast")
         self.rb_win95   = QRadioButton("Classic")
         self.rb_glass   = QRadioButton("Glass  —  frosted && glossy, follows Light / Dark mode")
+        self.rb_liquid  = QRadioButton(
+            "Liquid Glass  —  clear liquid glass: pill buttons, a lens over the tabs, follows "
+            "Light / Dark mode")
         bg_theme = QButtonGroup(self)
         for rb in (self.rb_dark, self.rb_dark_bw, self.rb_light, self.rb_hc, self.rb_win95,
-                   self.rb_glass):
+                   self.rb_glass, self.rb_liquid):
             bg_theme.addButton(rb)
             tl.addWidget(rb)
         current = self.manager.settings.get("theme", "win95")
         {
             "dark": self.rb_dark, "dark_bw": self.rb_dark_bw,
             "light": self.rb_light, "hc": self.rb_hc, "win95": self.rb_win95,
-            glass.THEME_KEY: self.rb_glass,
+            glass.THEME_KEY: self.rb_glass, glass.LIQUID_KEY: self.rb_liquid,
         }.get(current, self.rb_dark).setChecked(True)
         # The two go together: Performance mode turns animations off; ticking Animations
         # again leaves Performance mode. Both can always be clicked.
@@ -1641,14 +1644,36 @@ class GUIView(QWidget):
                                      (f"Found in {hits} section{'s' if hits != 1 else ''}" if hits
                                       else "Nothing found — try another word"))
 
+    # Glass Look sliders: (name, title, left end, right end, tooltip). Liquid strength is for
+    # Liquid Glass only; Saturation goes to 200%.
+    GLASS_LOOK_SLIDERS = (
+        ('tint', "Tint", "Clear", "Milky",
+         "How strongly the glass is tinted with its colour"),
+        ('blur', "Blur", "Clear glass", "Fully frosted",
+         "How strongly the desktop behind the window is blurred"),
+        ('saturation', "Saturation", "Grey", "Vivid",
+         "How colourful the desktop behind the glass looks (100% = as it is)"),
+        ('gloss', "Gloss", "Matte", "High shine",
+         "How shiny buttons, tabs and panels look"),
+        ('round', "Roundness", "Square", "Round",
+         "How round buttons, fields and panels are"),
+        ('strength', "Liquid strength", "Subtle", "Thick glass",
+         "How thick the liquid glass looks: brighter rims, more light and depth"),
+    )
+    GLASS_LOOK_NAMES = {glass.THEME_KEY: "Glass", glass.LIQUID_KEY: "Liquid Glass"}
+
     def _glass_settings_box(self) -> QGroupBox:
-        """Gloss / blur sliders for the app window (Glass theme) and the desktop widgets. Both update live and are saved right away."""
+        """Glass Look: how the Glass and Liquid Glass themes look (button colour, glass colour,
+        tint, blur, saturation, gloss, roundness, liquid strength) and the desktop widgets'
+        gloss / blur. Everything updates live and is saved right away."""
+        from ui.widget_settings import ColorButton
         box = QGroupBox("Glass Look")
         grid = QGridLayout(box)
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
         grid.setColumnStretch(1, 1)
         native = glass.native_blur_supported()
+        blur_works = native or IS_WINDOWS           # a real frosted backdrop behind the window
 
         # Restyling the whole window is heavy, so slider drags are coalesced.
         def _timer(signal):
@@ -1672,6 +1697,16 @@ class GUIView(QWidget):
             grid.addWidget(btn, row[0], 3)
             row[0] += 1
 
+        def _ends(left, right):
+            ends = QHBoxLayout()
+            labels = []
+            for text, align in ((left, Qt.AlignLeft), (right, Qt.AlignRight)):
+                lbl = QLabel(text)
+                lbl.setStyleSheet("font-size: 10px;")
+                ends.addWidget(lbl, 1, align)
+                labels.append(lbl)
+            return ends, labels
+
         def _slider(title, key, value, left, right, tip, timer):
             r = row[0]
             slider = QSlider(Qt.Horizontal)
@@ -1683,11 +1718,7 @@ class GUIView(QWidget):
             pct = QLabel(f"{value}%")
             pct.setMinimumWidth(38)
             pct.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            ends = QHBoxLayout()
-            for text, align in ((left, Qt.AlignLeft), (right, Qt.AlignRight)):
-                lbl = QLabel(text)
-                lbl.setStyleSheet("font-size: 10px;")
-                ends.addWidget(lbl, 1, align)
+            ends, _labels = _ends(left, right)
 
             def _changed(v, k=key, label=pct):
                 label.setText(f"{v}%")
@@ -1709,21 +1740,88 @@ class GUIView(QWidget):
             lbl.setStyleSheet("font-size: 10px;")
             grid.addWidget(lbl, row[0], 0, 1, 4)
             row[0] += 1
+            return lbl
 
-        # App window
-        gloss, blur = glass.settings_values(self.manager.settings)
-        _heading("App window  —  Glass theme", self._reset_glass)
-        self.sl_gloss = _slider("Gloss", "glass_gloss", gloss, "Matte", "High shine",
-                                "How shiny buttons, tabs and panels look", self._glass_timer)
-        self.sl_blur = _slider("Blur", "glass_blur", blur, "Clear glass", "Fully frosted",
-                               "How strongly the desktop behind the window is blurred",
-                               self._glass_timer)
-        _hint("Changes show instantly while the Glass theme is active."
-              if native or not IS_WINDOWS else
-              "On Windows the glass shows your desktop wallpaper, frosted — like Windows 11's "
-              "Mica. Changes show instantly while the Glass theme is active.")
-        if not native and not IS_WINDOWS:
-            self.sl_blur.setEnabled(False)
+        # Which theme is being customised: the glass theme in use, else Glass
+        theme = self.manager.settings.get("theme")
+        self._look_theme = theme if glass.is_glass(theme) else glass.THEME_KEY
+        pick = QHBoxLayout()
+        pick.setSpacing(6)
+        pick.addWidget(QLabel("Customise"))
+        group = QButtonGroup(box)
+        group.setExclusive(True)
+        self._look_buttons = {}
+        for key, name in self.GLASS_LOOK_NAMES.items():
+            b = QPushButton(name)
+            b.setCheckable(True)
+            b.setToolTip(f"Change how the {name} theme looks")
+            b.clicked.connect(lambda _=False, k=key: self._show_glass_look(k))
+            group.addButton(b)
+            pick.addWidget(b)
+            self._look_buttons[key] = b
+        pick.addStretch(1)
+        reset = QPushButton("Reset")
+        reset.setToolTip("Back to this theme's default look")
+        reset.clicked.connect(self._reset_glass)
+        pick.addWidget(reset)
+        grid.addLayout(pick, row[0], 0, 1, 4)
+        row[0] += 1
+
+        # Colours ('' = automatic: the system's accent / the light or dark glass)
+        self._look_colors = {}
+        for name, title, tip, auto_tip in (
+                ('accent', "Button colour",
+                 "The colour of the main buttons, the current tab, switches and sliders",
+                 "Use the system's accent colour"),
+                ('tint_color', "Glass colour",
+                 "The colour of the glass itself (the tint over the blurred desktop)",
+                 "Clear glass that follows Light / Dark mode")):
+            btn = ColorButton('', lambda v, n=name: self._set_look(n, v, save=True), title,
+                              allow_auto=True)
+            btn.setToolTip(tip)
+            auto = QPushButton("Reset")
+            auto.setToolTip(f"Back to automatic: {auto_tip[0].lower()}{auto_tip[1:]}")
+            auto.clicked.connect(lambda _=False, b=btn: b.set_value('', notify=True))
+            line = QHBoxLayout()
+            line.addWidget(btn)
+            line.addWidget(auto)
+            line.addStretch(1)
+            grid.addWidget(QLabel(title), row[0], 0)
+            grid.addLayout(line, row[0], 1, 1, 3)
+            row[0] += 1
+            self._look_colors[name] = btn
+
+        # Sliders
+        self._look_sliders = {}
+        for name, title, left, right, tip in self.GLASS_LOOK_SLIDERS:
+            r = row[0]
+            slider = QSlider(Qt.Horizontal)
+            slider.setRange(0, glass._LOOK_RANGE.get(name, 100))
+            slider.setSingleStep(5)
+            slider.setPageStep(10)
+            slider.setToolTip(tip)
+            pct = QLabel()
+            pct.setMinimumWidth(38)
+            pct.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            ends, end_labels = _ends(left, right)
+            label = QLabel(title)
+
+            def _changed(v, n=name, lbl=pct):
+                lbl.setText(f"{v}%")
+                self._set_look(n, v)
+
+            slider.valueChanged.connect(_changed)
+            slider.sliderReleased.connect(self._save_settings_quietly)
+            if name in ('blur', 'saturation') and not blur_works:
+                slider.setEnabled(False)       # no frosted desktop behind the window here
+            grid.addWidget(label, r, 0)
+            grid.addWidget(slider, r, 1)
+            grid.addWidget(pct, r, 2)
+            grid.addLayout(ends, r + 1, 1)
+            row[0] += 2
+            self._look_sliders[name] = (slider, pct, [label, slider, pct] + end_labels)
+        self._look_hint = _hint("")
+        self._show_glass_look(self._look_theme)
 
         # Desktop widgets (macOS and Windows)
         self.sl_widget_gloss = self.sl_widget_blur = None
@@ -1743,15 +1841,63 @@ class GUIView(QWidget):
                   + ("your Mac's" if IS_MAC else "Windows'") + " Light / Dark mode.")
         return box
 
+    def _show_glass_look(self, theme: str) -> None:
+        """Glass Look: show (and edit) the look of `theme` (Glass or Liquid Glass)."""
+        self._look_theme = theme if glass.is_glass(theme) else glass.THEME_KEY
+        lk = glass.look(self.manager.settings, self._look_theme)
+        button = self._look_buttons.get(self._look_theme)
+        if button is not None and not button.isChecked():
+            button.setChecked(True)
+        for name, btn in self._look_colors.items():
+            btn.set_value(lk.get(name, ''))
+        liquid = self._look_theme == glass.LIQUID_KEY
+        for name, (slider, pct, widgets) in self._look_sliders.items():
+            slider.blockSignals(True)
+            slider.setValue(lk[name])
+            slider.blockSignals(False)
+            pct.setText(f"{lk[name]}%")
+            for w in widgets:
+                w.setVisible(liquid or name != 'strength')     # liquid strength: Liquid only
+        self._update_look_hint()
+
+    def _update_look_hint(self) -> None:
+        name = self.GLASS_LOOK_NAMES.get(self._look_theme, "Glass")
+        if self.manager.settings.get("theme") == self._look_theme:
+            text = "Changes show instantly."
+        else:
+            text = (f"{name} is not your theme right now: choose it under Theme above (or in "
+                    f"View › Themes) to see these changes.")
+        if IS_WINDOWS:
+            text += (" On Windows the glass shows your desktop wallpaper, frosted, like "
+                     "Windows 11's Mica.")
+        elif not glass.native_blur_supported():
+            text += " Blur and Saturation need macOS or Windows."
+        self._look_hint.setText(text)
+
+    def _set_look(self, name: str, value, save: bool = False) -> None:
+        """A Glass Look control changed: keep it for the theme being customised and restyle."""
+        self.manager.settings[f"{self._look_theme}_{name}"] = value
+        if self.manager.settings.get("theme") == self._look_theme:
+            self._glass_timer.start()          # (another theme's look shows when it is chosen)
+        if save:
+            self._save_settings_quietly()
+
     def sync_theme_choice(self, theme: str):
         """Check the Settings radio for a theme chosen elsewhere (menu, terminal), so
         Apply Changes doesn't switch it back."""
         rb = {
             "dark": self.rb_dark, "dark_bw": self.rb_dark_bw, "light": self.rb_light,
             "hc": self.rb_hc, "win95": self.rb_win95, glass.THEME_KEY: self.rb_glass,
+            glass.LIQUID_KEY: self.rb_liquid,
         }.get(theme)
         if rb is not None and not rb.isChecked():
             rb.setChecked(True)
+        if getattr(self, '_look_hint', None) is not None:
+            # Glass Look: customise the glass theme just chosen
+            if glass.is_glass(theme):
+                self._show_glass_look(theme)
+            else:
+                self._update_look_hint()
 
     def _install_animations(self):
         from ui import nav_fx, scroll_fx
@@ -2187,9 +2333,11 @@ class GUIView(QWidget):
             self.uninstall_requested.emit()
 
     def _reset_glass(self):
-        self.sl_gloss.setValue(glass.DEFAULT_GLOSS)
-        self.sl_blur.setValue(glass.DEFAULT_BLUR)
+        """Glass Look › Reset: the theme being customised goes back to its default look."""
+        glass.reset_look(self.manager.settings, self._look_theme)
+        self._show_glass_look(self._look_theme)
         self._save_settings_quietly()
+        self._glass_timer.start()
 
     def _reset_widget_glass(self):
         self.sl_widget_gloss.setValue(glass.WIDGET_DEFAULT_GLOSS)
@@ -2423,6 +2571,8 @@ class GUIView(QWidget):
             t = "hc"
         elif self.rb_glass.isChecked():
             t = glass.THEME_KEY
+        elif self.rb_liquid.isChecked():
+            t = glass.LIQUID_KEY
         else:
             t = "win95"
         v    = "terminal" if self.rb_term.isChecked() else "gui"

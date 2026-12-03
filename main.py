@@ -113,7 +113,7 @@ def _smoke_test(app, window, seconds: float) -> None:
 
     def check_glass():
         from ui import glass
-        if window.manager.settings.get("theme") != glass.THEME_KEY:
+        if not glass.is_glass(window.manager.settings.get("theme")):
             return
         native = window._backdrop.native
         print(f"SMOKE glass supported={glass.native_blur_supported()} "
@@ -121,6 +121,43 @@ def _smoke_test(app, window, seconds: float) -> None:
               f"alpha={native.alpha()}", flush=True)
         if glass.native_blur_supported() and not native.is_visible():
             errors.append("macOS Glass theme: the native blur is not behind the window")
+        check_liquid()
+
+    def check_liquid():
+        # Liquid Glass: its own stylesheet (switches drawn as pictures), and the lens on the
+        # tab row — a picture of the row to magnify, and glass actually painted where it rests
+        from PySide6.QtGui import QImage
+        from ui import glass, liquid_glass, nav_fx
+        if window.manager.settings.get("theme") != glass.LIQUID_KEY:
+            return
+        qss = window.styleSheet()
+        switches = [f for f in os.listdir(liquid_glass._IMG_DIR) if f.endswith('.png')] \
+            if os.path.isdir(liquid_glass._IMG_DIR) else []
+        fx = getattr(window.gui.tabs, '_st_nav', None)
+        painted = 0
+        was_terminal = window.stack.currentIndex() == 0
+        if was_terminal:
+            window._go_gui()                       # the tab row must be on screen
+            app.processEvents()
+        if fx is not None:
+            fx._start()
+            for _ in range(40):                    # let the lens settle on the current tab
+                fx._tick()
+            img = QImage(fx.glide.size(), QImage.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            fx.glide.render(img)
+            r = fx.bar.tabRect(fx.bar.currentIndex())
+            painted = sum(1 for y in range(r.top(), r.bottom(), 2) for x in range(r.left(), r.right(), 2)
+                          if 0 <= x < img.width() and 0 <= y < img.height() and img.pixelColor(x, y).alpha() > 120)
+        if was_terminal:
+            window._go_terminal()
+        print(f"SMOKE liquid flag={nav_fx.LIQUID} switches={len(switches)} "
+              f"switch_in_qss={'switch-' in qss} lens_picture={fx is not None and fx.lens_img is not None} "
+              f"lens_pixels={painted}", flush=True)
+        if not nav_fx.LIQUID or 'switch-' not in qss or not switches:
+            errors.append("Liquid Glass: its stylesheet / switches are not in use")
+        if fx is None or fx.lens_img is None or painted < 20:
+            errors.append("Liquid Glass: the lens on the tab row is not painted")
 
     def check_notifications():
         # Settings › Notifications › Show a test notification: ST's own popup must really be
@@ -154,7 +191,8 @@ def _smoke_test(app, window, seconds: float) -> None:
         print(f"SMOKE terminal rays on={t._rays is not None} visible={t.isVisible()} "
               f"layer={state}", flush=True)
         if t._rays is None:
-            errors.append("Terminal light rays are off by default")
+            if window.manager.settings.get("theme") != "hc":     # High Contrast has none
+                errors.append("Terminal light rays are off by default")
         elif sys.platform == "darwin" and app.platformName() == "cocoa" and t.isVisible():
             if not (state and state.get('attached') and not state.get('hidden')
                     and state.get('has_image') and state.get('upright')):
@@ -203,7 +241,8 @@ def _smoke_test(app, window, seconds: float) -> None:
             errors.append(f"Clock looks failed to draw: {bad}")
         if len(sections) < 6 or not found or not any('Widget' in f for f in found):
             errors.append(f"Settings sections / search not right: {sections} {found}")
-        if sys.platform == "win32" and window.manager.settings.get("theme") == "glass":
+        from ui import glass
+        if sys.platform == "win32" and glass.is_glass(window.manager.settings.get("theme")):
             print(f"SMOKE windows glass painted={window._win_glass}", flush=True)
             if not window._win_glass:
                 errors.append("Windows Glass theme: the frosted backdrop is not painted")

@@ -796,8 +796,8 @@ class DeviceSettingsView(QWidget):
         self._build()
 
     def set_theme(self, theme: str):
-        if theme == 'glass':
-            from ui import glass
+        from ui import glass
+        if glass.is_glass(theme):
             self._sidebar.setStyleSheet(glass.sidebar_qss())
             return
         qss = self._SIDEBAR_QSS.get(theme, self._SIDEBAR_QSS['dark'])

@@ -525,13 +525,48 @@ class BlurBackdrop:
             return False
 
     def set_blur_radius(self, radius: float) -> bool:
-        """How strongly the desktop behind is blurred (points; macOS's own is 30). There is no
-        public setting for it: the blur is a CABackdropLayer inside the effect view whose
-        "gaussianBlur" filter has an inputRadius. Only changed when that filter is really there
-        (asking for a key path that doesn't exist would raise an Objective-C exception), so on
-        a macOS that builds it differently this simply returns False."""
-        if self._view is None:
+        """How strongly the desktop behind is blurred (points; macOS's own is 30)."""
+        return self.set_filter_value('gaussianBlur', 'inputRadius', max(0.0, float(radius)))
+
+    def set_saturation(self, amount: float) -> bool:
+        """How colourful the blurred desktop is (macOS's own is about 2.4; 0 = grey)."""
+        return self.set_filter_value('colorSaturate', 'inputAmount', max(0.0, float(amount)))
+
+    def filter_value(self, name: str, key: str) -> Optional[float]:
+        """The current value of a backdrop filter's input (None if there is no such filter)."""
+        layer = self._backdrop_layer(name)
+        if not layer:
+            return None
+        try:
+            v = _send(ctypes.c_void_p, ctypes.c_void_p)(layer, _sel(b'valueForKeyPath:'),
+                                                       _nsstring(f'filters.{name}.{key}'))
+            return float(_send(ctypes.c_double)(v, _sel(b'doubleValue'))) if v else None
+        except Exception:
+            return None
+
+    def set_filter_value(self, name: str, key: str, value: float) -> bool:
+        """Set an input of one of the blur's filters. There is no public setting for them: the
+        blur is a CABackdropLayer inside the effect view with filters "gaussianBlur" (inputRadius)
+        and "colorSaturate" (inputAmount). Only changed when that filter is really there (asking
+        for a key path that doesn't exist would raise an Objective-C exception), so on a macOS
+        that builds it differently this simply returns False."""
+        layer = self._backdrop_layer(name)
+        if not layer:
             return False
+        try:
+            number = _send(ctypes.c_void_p, ctypes.c_double)(_cls(b'NSNumber'), _sel(b'numberWithDouble:'),
+                                                             float(value))
+            _send(None, ctypes.c_void_p, ctypes.c_void_p)(layer, _sel(b'setValue:forKeyPath:'), number,
+                                                          _nsstring(f'filters.{name}.{key}'))
+            return True
+        except Exception as exc:
+            print(f'[glass] {name}.{key} not set: {exc}', file=sys.stderr)
+            return False
+
+    def _backdrop_layer(self, filter_name: str):
+        """The CABackdropLayer of the blur, if it has a filter named `filter_name`."""
+        if self._view is None:
+            return None
         try:
             vp = ctypes.c_void_p
             objc = _runtime()
@@ -555,26 +590,19 @@ class BlurBackdrop:
 
             layer = backdrop(_send(vp)(self._view, _sel(b'layer')))
             if not layer:
-                return False
-            has_blur = False
+                return None
+            want = filter_name.encode()
             for f in items(_send(vp)(layer, _sel(b'filters'))):
                 if not _send(ctypes.c_bool, vp)(f, _sel(b'respondsToSelector:'), _sel(b'name')):
                     continue
                 name = _send(vp)(f, _sel(b'name'))
                 text = _send(ctypes.c_char_p)(name, _sel(b'UTF8String')) if name else None
-                if text == b'gaussianBlur':
-                    has_blur = True
-                    break
-            if not has_blur:
-                return False
-            number = _send(vp, ctypes.c_double)(_cls(b'NSNumber'), _sel(b'numberWithDouble:'),
-                                                max(0.0, float(radius)))
-            _send(None, vp, vp)(layer, _sel(b'setValue:forKeyPath:'), number,
-                                _nsstring('filters.gaussianBlur.inputRadius'))
-            return True
+                if text == want:
+                    return layer
+            return None
         except Exception as exc:
-            print(f'[glass] blur radius not set: {exc}', file=sys.stderr)
-            return False
+            print(f'[glass] blur layer not found: {exc}', file=sys.stderr)
+            return None
 
     def is_visible(self) -> Optional[bool]:
         """For checks: whether the blur view is attached and shown (None = not attached)."""

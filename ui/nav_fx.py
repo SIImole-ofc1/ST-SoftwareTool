@@ -9,6 +9,10 @@ hoverEffect="glide", indicator="pill", bounce=0.47:
 
 install_all(widget) equips every tab row (QTabWidget) inside `widget`; set_enabled(False)
 turns it off. With the system's "reduce motion" on, things jump into place instead.
+
+In the Liquid Glass theme (set_liquid) the pill is a drop of glass instead — a lens with a
+bright rim and a sheen that magnifies the section names it passes over — and it is shown even
+with the animations off (it then jumps instead of gliding).
 """
 from __future__ import annotations
 
@@ -18,13 +22,15 @@ import weakref
 from typing import Optional
 
 import shiboken6
-from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QTabWidget, QWidget
 
 from ui import scroll_fx
 
 ENABLED = True
+LIQUID = False          # Liquid Glass theme: the pill is a magnifying glass lens
+LENS_ZOOM = 1.14
 BOUNCE = 0.47
 STRETCH = 0.5
 PAGE_MS = 300
@@ -40,6 +46,18 @@ def set_enabled(on: bool) -> None:
     for fx in list(_ALL):
         fx.finish_page()
         fx.glide.update()
+
+
+def set_liquid(on: bool) -> None:
+    global LIQUID
+    if LIQUID == bool(on):
+        return
+    LIQUID = bool(on)
+    for fx in list(_ALL):
+        if fx.alive():
+            fx.lens_img = None
+            fx._start()
+            fx.glide.update()
 
 
 def _shutdown() -> None:
@@ -73,7 +91,7 @@ class _Glide(QWidget):
         self.setFocusPolicy(Qt.NoFocus)
 
     def paintEvent(self, _event) -> None:
-        if ENABLED:
+        if ENABLED or LIQUID:
             self.fx.paint(self)
 
 
@@ -119,6 +137,10 @@ class _Cover(QWidget):
 class _TabFx(QObject):
     def __init__(self, tabs: QTabWidget):
         super().__init__(tabs)
+        # (before the event filter is installed: it reads them)
+        self.lens_img: Optional[QPixmap] = None  # Liquid Glass: the tab row, for the lens
+        self._lens_stale = True                  # … to be pictured again on the next frame
+        self._picturing = False
         self.tabs = tabs
         self.bar = tabs.tabBar()
         self.bar.setMouseTracking(True)
@@ -156,6 +178,8 @@ class _TabFx(QObject):
     # events -------------------------------------------------------------------
 
     def eventFilter(self, obj, event) -> bool:
+        if self._picturing:
+            return False                 # events sent while the lens pictures the row
         kind = event.type()
         if kind == QEvent.MouseMove:
             hover = self.bar.tabAt(event.position().toPoint())
@@ -176,7 +200,13 @@ class _TabFx(QObject):
             self.glide.setGeometry(self.bar.rect())
             self.glide.raise_()
             self._start()
+        elif LIQUID and kind in (QEvent.StyleChange, QEvent.FontChange, QEvent.PaletteChange):
+            QTimer.singleShot(0, self._restart)         # the lens shows the names restyled
         return False
+
+    def _restart(self) -> None:
+        if self.alive():
+            self._start()
 
     # page change --------------------------------------------------------------
 
@@ -235,7 +265,7 @@ class _TabFx(QObject):
 
     def _step(self, dt: float) -> bool:
         s = self.s
-        reduce = scroll_fx.REDUCED
+        reduce = scroll_fx.REDUCED or not ENABLED
         busy = False
         zeta = 1 - 0.55 * BOUNCE
         target = self._rect(self._glide_index())
@@ -298,8 +328,8 @@ class _TabFx(QObject):
         s, area = self.s, QRect()
         target = self._rect(self._glide_index())
         if s['alpha'] > 0.01 and target is not None:
-            area = QRect(int(s['x0']) - 12, int(target.top()) - 2,
-                         int(s['x1'] - s['x0']) + 24, int(target.height()) + 4)
+            area = QRect(int(s['x0']) - 12, int(target.top()) - 6,
+                         int(s['x1'] - s['x0']) + 24, int(target.height()) + 12)
         active = self._rect(self.bar.currentIndex())
         if s['dalpha'] > 0.01 and active is not None:
             w = 16 * 3.2 + 8
@@ -312,12 +342,109 @@ class _TabFx(QObject):
         self._drawn = now
         self.glide.update(area if not area.isNull() else self.glide.rect())
 
+    def _render_bar(self) -> None:
+        """Liquid Glass: a picture of the tab row (without the lens) for the lens to magnify.
+        Only from the frame timer, never while an event is being handled: picturing a row can
+        make Qt send it resize / layout events, which must not start another picture."""
+        if not LIQUID or not self.alive():
+            self.lens_img = None
+            return
+        if self._picturing or not self.bar.isVisible() or self.bar.width() < 1:
+            return                        # (a hidden row is pictured when it is shown)
+        self._picturing = True
+        try:
+            dpr = self.bar.devicePixelRatioF()
+            img = QPixmap(round(self.bar.width() * dpr), round(self.bar.height() * dpr))
+            img.setDevicePixelRatio(dpr)
+            img.fill(Qt.transparent)
+            self.bar.render(img, QPoint(), QRegion(), QWidget.RenderFlag(0))   # not its children
+            self.lens_img = img
+            self._lens_stale = False
+        finally:
+            self._picturing = False
+
+    def _paint_lens(self, p: QPainter, rect: QRectF, alpha: float, accent: QColor,
+                    dark: bool) -> None:
+        """A drop of glass: soft shadow, a clear body that magnifies the names under it, a
+        sheen on top, light caught at the bottom and a bright rim."""
+        r = rect.height() / 2
+        body = QPainterPath()
+        body.addRoundedRect(rect, r, r)
+        p.setPen(Qt.NoPen)
+        for i, a in enumerate((0.10, 0.06, 0.03)):                 # shadow
+            sh = QPainterPath()
+            grow = 0.8 + i * 1.1
+            sh.addRoundedRect(rect.adjusted(-grow, 1.2 - grow + i * 0.6, grow, 1.6 + grow + i * 0.6),
+                              r + grow, r + grow)
+            p.fillPath(sh, QColor(0, 0, 0, round(255 * a * alpha * (2.2 if dark else 1.0))))
+        g = QLinearGradient(rect.topLeft(), rect.bottomLeft())     # the glass itself
+        if dark:
+            base = QColor(78, 78, 86)
+            stops = ((0, 0.90), (0.5, 0.82), (1, 0.88))
+        else:
+            base = QColor(255, 255, 255)
+            stops = ((0, 0.90), (0.5, 0.78), (1, 0.86))
+        for pos, a in stops:
+            c = QColor(base)
+            c.setAlphaF(a * alpha)
+            g.setColorAt(pos, c)
+        p.fillPath(body, g)
+        tint = QColor(accent)
+        tint.setAlphaF(0.10 * alpha)
+        p.fillPath(body, tint)
+        if self.lens_img is not None:                              # what is under it, magnified
+            p.save()
+            p.setClipPath(body)
+            p.setOpacity(alpha)
+            c = rect.center()
+            p.translate(c)
+            p.scale(LENS_ZOOM, LENS_ZOOM)
+            p.translate(-c)
+            p.drawPixmap(QPointF(0, 0), self.lens_img)
+            p.restore()
+        sheen = QPainterPath()                                     # the sheen on top
+        top = rect.adjusted(2, 1.5, -2, -rect.height() * 0.52)
+        sheen.addRoundedRect(top, top.height() / 2, top.height() / 2)
+        sg = QLinearGradient(top.topLeft(), top.bottomLeft())
+        sg.setColorAt(0, QColor(255, 255, 255, round((150 if dark else 200) * alpha)))
+        sg.setColorAt(1, QColor(255, 255, 255, 0))
+        p.fillPath(sheen, sg)
+        caustic = QLinearGradient(rect.left(), 0, rect.right(), 0)  # light caught at the bottom
+        for pos, a in ((0, 0.0), (0.5, 0.55), (1, 0.0)):
+            c = QColor(accent).lighter(160)
+            c.setAlphaF(a * alpha)
+            caustic.setColorAt(pos, c)
+        p.setPen(QPen(caustic, 1.6))
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(rect.adjusted(r * 0.6, rect.height() * 0.35, -r * 0.6, -1.2), -20 * 16, -140 * 16)
+        rim = QLinearGradient(rect.topLeft(), rect.bottomRight())    # the bright rim
+        rim.setColorAt(0, QColor(255, 255, 255, round(250 * alpha)))
+        rim.setColorAt(0.45, QColor(255, 255, 255, round((40 if dark else 70) * alpha)))
+        rim.setColorAt(1, QColor(255, 255, 255, round(200 * alpha)))
+        p.setPen(QPen(rim, 1.3))
+        p.drawRoundedRect(rect.adjusted(0.6, 0.6, -0.6, -0.6), r - 0.6, r - 0.6)
+        edge = QColor(0, 0, 0, round((70 if dark else 28) * alpha))   # the edge bends the light
+        p.setPen(QPen(edge, 0.8))
+        p.drawRoundedRect(rect.adjusted(-0.4, -0.4, 0.4, 0.4), r + 0.4, r + 0.4)
+
     def paint(self, widget: QWidget) -> None:
         s = self.s
         accent = widget.palette().highlight().color()
         p = QPainter(widget)
         p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
         target = self._rect(self._glide_index())
+        if LIQUID and s['alpha'] > 0.01 and target is not None:
+            width = max(0.0, s['x1'] - s['x0'])
+            scale = s['press'] * s['pop']
+            squash = 1 - _clamp((width / max(target.width(), 1) - 1) * 0.3, 0, 0.14)
+            cx = (s['x0'] + s['x1']) / 2
+            cy = target.center().y()
+            w = width * scale - 2
+            h = (target.height() - 4) * scale * squash
+            dark = widget.palette().windowText().color().lightness() > 128
+            self._paint_lens(p, QRectF(cx - w / 2, cy - h / 2, w, h), s['alpha'], accent, dark)
+            return
         if s['alpha'] > 0.01 and target is not None:
             width = max(0.0, s['x1'] - s['x0'])
             scale = s['press'] * s['pop']
@@ -347,6 +474,7 @@ class _TabFx(QObject):
     # driver -------------------------------------------------------------------
 
     def _start(self) -> None:
+        self._lens_stale = True           # (pictured on the next frame, see _render_bar)
         if not self.timer.isActive():
             self._last = time.monotonic()
             self.timer.start()
@@ -359,6 +487,8 @@ class _TabFx(QObject):
         dt = min(0.05, now - self._last) or 1 / 60
         self._last = now
         busy = self._step(dt)
+        if LIQUID and (busy or self._lens_stale):
+            self._render_bar()                  # the names under the lens may have changed
         if self.page is not None:
             busy |= self._step_page()
         self._repaint()

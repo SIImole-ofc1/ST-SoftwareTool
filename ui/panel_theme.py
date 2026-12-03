@@ -1,7 +1,8 @@
 """Themes for the menu-bar panel (Settings › Widgets & Menu Bar › Menu-bar panel theme).
 
 Automatic is the Apple look that follows macOS Light / Dark. Glass adds the frosted blur of the
-desktop behind the panel and a glossy sheen. The others use the colours of ST's own themes
+desktop behind the panel and a glossy sheen; Liquid Glass is clearer and rounder, with a
+stronger shine and pill buttons. The others use the colours of ST's own themes
 (Settings › Theme): Dark — Black & Green, Dark — Black & White, Light, High Contrast, Classic.
 """
 from __future__ import annotations
@@ -12,6 +13,7 @@ from PySide6.QtGui import QColor, QGuiApplication
 THEMES = (
     ('auto', 'Automatic  —  follows macOS Light / Dark'),
     ('glass', 'Glass  —  frosted and glossy'),
+    ('liquid', 'Liquid Glass  —  clear, round and shiny'),
     ('dark', 'Dark  —  Black & Green'),
     ('dark_bw', 'Dark  —  Black & White'),
     ('light', 'Light  —  Black & White'),
@@ -41,6 +43,7 @@ def _apple(dark: bool) -> dict:
         'btn_hover': 'rgba(255,255,255,0.20)' if dark else 'rgba(0,0,0,0.11)',
         'btn_border': 'none',
         'radius': 16,
+        'btn_radius': 7,
         'gloss': None,            # glossy sheen strength 0–1, or None
         'blur': False,            # the desktop shows through, frosted
         'bevel': False,           # Classic's raised 3-D frame
@@ -49,11 +52,19 @@ def _apple(dark: bool) -> dict:
 
 def palette(key: str) -> dict:
     """Colours and look of a panel theme (unknown keys: Automatic)."""
-    if key == 'glass':
+    if key in ('glass', 'liquid'):
         dark = system_dark()
         p = _apple(dark)
         p['bg'] = QColor(28, 28, 30, 120) if dark else QColor(250, 250, 252, 150)
         p['gloss'], p['blur'] = 0.6, True
+        if key == 'liquid':
+            hi, mid, lo = (0.30, 0.12, 0.20) if dark else (0.92, 0.55, 0.75)
+            p.update(bg=QColor(28, 28, 30, 80) if dark else QColor(250, 250, 252, 100),
+                     gloss=1.0, radius=22, btn_radius=13,
+                     btn=f'qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255,255,255,{hi}),'
+                         f' stop:0.5 rgba(255,255,255,{mid}), stop:1 rgba(255,255,255,{lo}))',
+                     btn_hover=f'rgba(255,255,255,{0.24 if dark else 0.95})',
+                     btn_border=f'1px solid rgba(255,255,255,{0.40 if dark else 0.85})')
         return p
     if key == 'dark':
         p = _apple(True)

@@ -227,7 +227,7 @@ class MenuBarPopup(QWidget):
         pal = self._pal = panel_theme.palette(self._theme_key)
         text, sub = pal['text'].name(), pal['sub']
         sub = f'rgba({sub.red()},{sub.green()},{sub.blue()},{sub.alphaF():.2f})'
-        radius = 0 if pal['bevel'] else 7
+        radius = 0 if pal['bevel'] else pal.get('btn_radius', 7)
         self.setStyleSheet(
             f'QLabel, QCheckBox {{ color: {text}; background: transparent; font-size: 12px; }}'
             f'QPushButton {{ color: {text}; background: {pal["btn"]}; border: {pal["btn_border"]};'

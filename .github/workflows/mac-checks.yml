@@ -46,6 +46,12 @@ jobs:
           ST_SMOKE_TEST=14 ST_SMOKE_SHOTS=build/shots/glass ST_SMOKE_WIDGET=1
           ST_SMOKE_THEME=glass python main.py
 
+      - name: Screenshots in the Liquid Glass theme
+        if: always()
+        run: >-
+          ST_SMOKE_TEST=14 ST_SMOKE_SHOTS=build/shots/liquid
+          ST_SMOKE_THEME=liquid python main.py
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

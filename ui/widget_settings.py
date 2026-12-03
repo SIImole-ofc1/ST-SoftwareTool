@@ -47,7 +47,8 @@ class ColorButton(QPushButton):
             self._on_change(self._value)
 
     def _show(self) -> None:
-        self.setIcon(_swatch_icon(self._value))
+        # no swatch for automatic, so the word sits in the middle
+        self.setIcon(_swatch_icon(self._value) if self._value or not self._allow_auto else QIcon())
         self.setText('Auto' if not self._value and self._allow_auto else '')
         self.setToolTip(f'{self._title}: ' + (self._value.upper() if self._value else 'automatic'))
 

@@ -157,6 +157,18 @@ jobs:
             if (Test-Path $crash) { Write-Host "--- crash report ---"; Get-Content $crash }
             throw "Glass smoke test failed (exit $($app.ExitCode))"
           }
+          # And Liquid Glass (its stylesheet, switches and the lens on the tab row)
+          $env:ST_SMOKE_SHOTS = "$PWD\build\shots\liquid"
+          $env:ST_SMOKE_THEME = 'liquid'
+          $env:ST_SMOKE_LOG = "$env:RUNNER_TEMP\liquid-test.log"
+          $app = Start-Process $exe -PassThru
+          if (-not $app.WaitForExit(600000)) { $app.Kill(); throw "Liquid Glass smoke test timed out" }
+          if (Test-Path $env:ST_SMOKE_LOG) { Get-Content $env:ST_SMOKE_LOG | Where-Object { $_ -match 'SMOKE|Error|Traceback|line|File' } }
+          if ($app.ExitCode -ne 0) {
+            $crash = "$env:ST_SMOKE_LOG.crash.txt"
+            if (Test-Path $crash) { Write-Host "--- crash report ---"; Get-Content $crash }
+            throw "Liquid Glass smoke test failed (exit $($app.ExitCode))"
+          }
           Remove-Item Env:ST_SMOKE_LOG
 
       - name: Terminal shell, then Settings › Delete ST-SoftwareTool

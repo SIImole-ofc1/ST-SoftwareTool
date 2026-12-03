@@ -241,6 +241,7 @@ _COMMAND_HINTS = [
     ">_/look=gui:theme_4",
     ">_/look=gui:theme_5",
     ">_/look=gui:theme_6",
+    ">_/look=gui:theme_7",
     ">_/brew:install",
     ">_/from_youtube+URL={}_download:to_Pictures",
 ]
@@ -341,15 +342,16 @@ class TerminalWidget(QWidget):
         self._suggestions_enabled = enabled
         self.input_field.setCompleter(self._completer if enabled else None)
 
-    @staticmethod
-    def _palette_for(theme: str) -> dict:
-        if theme == glass.THEME_KEY:
-            return glass.terminal_palette()
+    def _palette_for(self, theme: str) -> dict:
+        if glass.is_glass(theme):
+            # the prompt in the Glass Look's button colour
+            lk = glass.look(self.manager.settings, theme)
+            return glass.terminal_palette(accent=glass.look_accent(lk, glass.is_dark()))
         return _PALETTES.get(theme, _D)
 
     def _apply_theme(self):
         p = self._palette
-        if self._theme == glass.THEME_KEY:
+        if glass.is_glass(self._theme):
             self._apply_glass_theme(p)
             return
         txt_style = f"""
@@ -654,7 +656,7 @@ class TerminalWidget(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         text = self._text_rect()
-        if self._theme != glass.THEME_KEY:
+        if not glass.is_glass(self._theme):
             p.fillRect(self.rect(), _qcolor(self._palette["input_bg"]))   # around the input
         if (self._rays is not None and not self._layer_on()
                 and text.width() > 0 and text.height() > 0):
@@ -700,7 +702,7 @@ class TerminalWidget(QWidget):
         theme's look of it."""
         from ui import light_rays
         key = self._theme
-        if key == glass.THEME_KEY:
+        if glass.is_glass(key):
             key = "glass_dark" if glass.is_dark() else "glass_light"
         kind, _motion = background_choice(self.manager.settings)
         style = _RAYS.get(key) if kind != "none" else None

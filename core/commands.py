@@ -56,8 +56,8 @@ Window control:
   >_/gui:on_[False]                   Return to terminal mode
 
 Themes  (1 = Dark B&G · 2 = Dark B&W · 3 = Light · 4 = High Contrast · 5 = Classic
-         6 = Glass):
-  >_/look=gui:theme_1  through  >_/look=gui:theme_6
+         6 = Glass · 7 = Liquid Glass):
+  >_/look=gui:theme_1  through  >_/look=gui:theme_7
 
 Homebrew (macOS):
   >_/brew:install                     Install Homebrew (asks for your password)
@@ -275,7 +275,7 @@ class CommandProcessor:
         return CommandResult(True, "Switching to GUI mode…", action="switch_gui")
 
     def _cmd_theme(self, args: List[str]) -> CommandResult:
-        _valid = ("dark", "dark_bw", "light", "hc", "win95", "glass")
+        _valid = ("dark", "dark_bw", "light", "hc", "win95", "glass", "liquid")
         if not args or args[0].lower() not in _valid:
             return CommandResult(False, f"Usage: theme {'|'.join(_valid)}")
         t = args[0].lower()
@@ -290,7 +290,7 @@ class CommandProcessor:
 
     # Theme number → key
     _THEME_NUM = {"1": "dark", "2": "dark_bw", "3": "light", "4": "hc", "5": "win95",
-                  "6": "glass"}
+                  "6": "glass", "7": "liquid"}
 
     def process_script(self, raw: str) -> CommandResult:
         if not raw.startswith(">_/"):
@@ -397,15 +397,15 @@ class CommandProcessor:
                 return CommandResult(True, "Switching to GUI mode.", action="switch_gui")
             return CommandResult(True, "Already in terminal mode.", action="")
 
-        # ── look=gui:theme_1..6 ───────────────────────────────────────────────
-        m = re.fullmatch(r'look=gui:theme_([1-6])', body, re.IGNORECASE)
+        # ── look=gui:theme_1..7 ───────────────────────────────────────────────
+        m = re.fullmatch(r'look=gui:theme_([1-7])', body, re.IGNORECASE)
         if m:
             t = self._THEME_NUM[m.group(1)]
             self.manager.settings["theme"] = t
             self.manager.save()
             names = {"dark": "Dark B&G", "dark_bw": "Dark B&W",
                      "light": "Light", "hc": "High Contrast", "win95": "Classic",
-                     "glass": "Glass"}
+                     "glass": "Glass", "liquid": "Liquid Glass"}
             return CommandResult(True, f"Theme set: {names[t]}", action=f"theme_{t}")
 
         return CommandResult(
