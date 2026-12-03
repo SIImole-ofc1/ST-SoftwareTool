@@ -413,8 +413,8 @@ class GUIView(QWidget):
         if self._vpn_view is not None:
             self.tabs.addTab(self._vpn_view, "VPN")
         self.tabs.currentChanged.connect(self._on_main_tab_changed)
-        for i in range(self.tabs.count()):           # the full name, when it's shortened with "…"
-            self.tabs.setTabToolTip(i, self.tabs.tabText(i).replace('  ★', ''))
+        # (no tooltips on the tabs: the names always fit — see _fit_tabs — and a black box
+        # repeating the name under the pointer only got in the way)
         self._tabs_compact = False
         self._tabs_natural = 0
 
