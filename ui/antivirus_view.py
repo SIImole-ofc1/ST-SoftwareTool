@@ -156,6 +156,9 @@ class _ScanWorker(QThread):
 # ── table model ───────────────────────────────────────────────────────────────
 
 class _ThreatModel(QAbstractTableModel):
+    _ROLES = (Qt.DisplayRole, Qt.ToolTipRole, Qt.ForegroundRole, Qt.FontRole, Qt.UserRole,
+              _KEY_ROLE)
+
     HEADERS = ['Severity', 'Status', 'File', 'Belongs to', 'Folder', 'Why flagged']
     TIPS = {
         0: 'Critical: confirmed or very likely malware — quarantine it.\n'
@@ -187,6 +190,8 @@ class _ThreatModel(QAbstractTableModel):
         return None
 
     def data(self, index: QModelIndex, role=Qt.DisplayRole):
+        if role not in self._ROLES:              # (asked for ~8 roles per cell: answer fast)
+            return None
         if not index.isValid() or index.row() >= len(self._rows):
             return None
         e, w, col = self._rows[index.row()], self._where[index.row()], index.column()

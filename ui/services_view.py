@@ -104,7 +104,11 @@ class ServicesTableModel(QAbstractTableModel):
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
             return self.HEADERS[section]
 
+    _ROLES = (Qt.DisplayRole, Qt.UserRole, Qt.ForegroundRole)
+
     def data(self, index: QModelIndex, role=Qt.DisplayRole):
+        if role not in self._ROLES:              # (asked for ~8 roles per cell: answer fast)
+            return None
         if not index.isValid() or index.row() >= len(self._svcs):
             return None
         s   = self._svcs[index.row()]

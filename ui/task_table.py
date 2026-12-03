@@ -40,30 +40,35 @@ class ProcessTableModel(QAbstractTableModel):
             return self.HEADERS[section]
         return None
 
+    # Qt asks for ~8 roles per cell on every repaint (font, colours, alignment …): those it
+    # doesn't use are answered first and cheaply, and only the one cell's text is made — this
+    # runs ~1000 times per frame while a list scrolls.
+    _DISPLAY, _USER, _SORT = Qt.DisplayRole, Qt.UserRole, Qt.UserRole + 1
+
     def data(self, index: QModelIndex, role=Qt.DisplayRole):
-        if not index.isValid() or index.row() >= len(self._procs):
+        if role != self._DISPLAY and role != self._USER and role != self._SORT:
             return None
-        p   = self._procs[index.row()]
+        row = index.row()
+        if row < 0 or row >= len(self._procs):
+            return None
+        p   = self._procs[row]
         col = index.column()
-        if role == Qt.DisplayRole:
-            return (
-                p.name,
-                str(p.pid),
-                f"{p.cpu_percent:.1f}%",
-                f"{p.ram_percent:.1f}%",
-                f"{p.ram_mb:.0f}",
-                p.status,
-                p.started_str,
-            )[col]
-        if role == Qt.UserRole:
+        if role == self._DISPLAY:
+            if col == 0: return p.name
+            if col == 1: return str(p.pid)
+            if col == 2: return f"{p.cpu_percent:.1f}%"
+            if col == 3: return f"{p.ram_percent:.1f}%"
+            if col == 4: return f"{p.ram_mb:.0f}"
+            if col == 5: return p.status
+            return p.started_str
+        if role == self._USER:
             return p          # full ProcessInfo for the selection handler
-        if role == Qt.UserRole + 1:
-            # Raw numeric value used by the sort proxy
-            if col == 1: return p.pid
-            if col == 2: return p.cpu_percent
-            if col == 3: return p.ram_percent
-            if col == 4: return p.ram_mb
-            if col == 6: return p.create_time_ts
+        # Raw numeric value used by the sort proxy
+        if col == 1: return p.pid
+        if col == 2: return p.cpu_percent
+        if col == 3: return p.ram_percent
+        if col == 4: return p.ram_mb
+        if col == 6: return p.create_time_ts
         return None
 
     # ── data update ───────────────────────────────────────────────────────────
@@ -136,13 +141,17 @@ class HistoryTableModel(QAbstractTableModel):
         return None
 
     def data(self, index: QModelIndex, role=Qt.DisplayRole):
-        if not index.isValid() or index.row() >= len(self._entries):
+        if role != Qt.DisplayRole:
+            return None                      # (asked for ~8 roles per cell: answer fast)
+        row = index.row()
+        if row < 0 or row >= len(self._entries):
             return None
-        h   = self._entries[index.row()]
+        h   = self._entries[row]
         col = index.column()
-        if role == Qt.DisplayRole:
-            return (h.name, str(h.pid), h.closed_str, h.duration_str)[col]
-        return None
+        if col == 0: return h.name
+        if col == 1: return str(h.pid)
+        if col == 2: return h.closed_str
+        return h.duration_str
 
     def set_entries(self, entries: List[HistoryEntry]) -> None:
         if len(entries) == len(self._entries):

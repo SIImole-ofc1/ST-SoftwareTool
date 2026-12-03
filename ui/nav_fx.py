@@ -32,10 +32,13 @@ ENABLED = True
 LIQUID = False          # Liquid Glass theme: the pill is a magnifying glass bubble (lens)
 LENS_ZOOM = 1.15        # how much it magnifies the tab name at most (Settings › Glass Look)
 LENS_BUBBLE = 0.5       # how roomy the bubble is around the name, 0–1 (Settings › Glass Look)
-BOUNCE = 0.47
-STRETCH = 0.5
-PAGE_MS = 300
-PAGE_SHIFT = 26
+BOUNCE = 0.25           # how much the pill / bubble overshoots (calm: a little)
+STRETCH = 0.35          # how much its leading edge runs ahead
+GLIDE_K = 240.0         # spring stiffness of the glide (lower = calmer, slower)
+DOT_K = 220.0
+HOVER_DWELL_MS = 140    # it follows the pointer only once it rests on a tab this long
+PAGE_MS = 240
+PAGE_SHIFT = 16
 
 _ALL = weakref.WeakSet()
 _hooked_quit = False
@@ -146,6 +149,11 @@ class _TabFx(QObject):
         self.lens_img: Optional[QPixmap] = None  # Liquid Glass: the tab row, for the lens
         self._lens_stale = True                  # … to be pictured again on the next frame
         self._picturing = False
+        self._pending_hover = -1
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(HOVER_DWELL_MS)
+        self._hover_timer.timeout.connect(self._apply_hover)
         self.tabs = tabs
         self.bar = tabs.tabBar()
         self.bar.setMouseTracking(True)
@@ -189,13 +197,20 @@ class _TabFx(QObject):
         if kind == QEvent.MouseMove:
             hover = self.bar.tabAt(event.position().toPoint())
             if hover != self.s['hover']:
-                self.s['hover'] = hover
-                self._start()
+                # follow the pointer only once it rests on a tab: sweeping across the row
+                # doesn't drag the pill / bubble along (calmer)
+                self._pending_hover = hover
+                self._hover_timer.start()
+            else:
+                self._hover_timer.stop()
         elif kind in (QEvent.Leave, QEvent.Hide):
+            self._hover_timer.stop()
             self.s['hover'] = -1
             self.s['pressing'] = False
             self._start()
         elif kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            self._hover_timer.stop()
+            self.s['hover'] = self.bar.tabAt(event.position().toPoint())   # a click: right away
             self.s['pressing'] = True
             self._start()
         elif kind == QEvent.MouseButtonRelease:
@@ -211,6 +226,11 @@ class _TabFx(QObject):
 
     def _restart(self) -> None:
         if self.alive():
+            self._start()
+
+    def _apply_hover(self) -> None:
+        if self.alive() and self.s['hover'] != self._pending_hover:
+            self.s['hover'] = self._pending_hover
             self._start()
 
     # page change --------------------------------------------------------------
@@ -281,7 +301,7 @@ class _TabFx(QObject):
             if reduce:
                 s.update(x0=t0, x1=t1, v0=0.0, v1=0.0)
             else:
-                base = 520.0
+                base = GLIDE_K
                 direction = math.copysign(1, (t0 + t1) / 2 - (s['x0'] + s['x1']) / 2) \
                     if abs((t0 + t1) / 2 - (s['x0'] + s['x1']) / 2) > 0.01 else 0
                 lead, trail = base * (1 + 0.9 * STRETCH), base * (1 - 0.5 * STRETCH)
@@ -302,11 +322,11 @@ class _TabFx(QObject):
             busy |= s['alpha'] > 0.002
         s['pop'] += (1 - s['pop']) * (1 if reduce else 1 - math.exp(-dt / 0.09))
         busy |= abs(1 - s['pop']) > 0.001
-        press_to = 0.95 if s['pressing'] else 1.0
+        press_to = 0.97 if s['pressing'] else 1.0           # gives a little, softly
         if reduce:
             s['press'], s['pv'] = press_to, 0.0
         else:
-            s['pv'] += (-700 * (s['press'] - press_to) - 30 * s['pv']) * dt
+            s['pv'] += (-420 * (s['press'] - press_to) - 36 * s['pv']) * dt
             s['press'] += s['pv'] * dt
         busy |= abs(s['press'] - press_to) > 0.0005 or abs(s['pv']) > 0.01
 
@@ -318,7 +338,7 @@ class _TabFx(QObject):
             if reduce:
                 s['dot'], s['dv'] = center, 0.0
             else:
-                k = 360.0
+                k = DOT_K
                 steps = max(1, math.ceil(dt / (1 / 240)))
                 h = dt / steps
                 for _ in range(steps):
@@ -328,11 +348,36 @@ class _TabFx(QObject):
             busy |= abs(s['dot'] - center) > 0.05 or abs(s['dv']) > 0.5 or s['dalpha'] < 0.999
         return busy
 
+    def _lens_geometry(self) -> Optional[tuple]:
+        """Liquid Glass: (rect, zoom) of the bubble as it is drawn now — used for painting it
+        and for repainting where it was, so no edge of it is ever left behind."""
+        s = self.s
+        target = self._rect(self._glide_index())
+        if s['alpha'] <= 0.01 or target is None:
+            return None
+        width = max(0.0, s['x1'] - s['x0'])
+        scale = s['press'] * s['pop']
+        squash = 1 - _clamp((width / max(target.width(), 1) - 1) * 0.3, 0, 0.14)
+        cx = (s['x0'] + s['x1']) / 2
+        cy = target.center().y()
+        h = (target.height() - 4) * (0.80 + 0.20 * LENS_BUBBLE) * scale * squash
+        # The name must fit inside the bubble: never narrower than the name with some room,
+        # and the name is magnified only as far as it still fits (tight tabs: not)
+        name = self._name_width(self._glide_index())
+        pad = max(5.0, h * (0.22 + 0.16 * LENS_BUBBLE))
+        w = max(width * scale - 2, name + 2 * pad)
+        zoom = max(1.0, min(LENS_ZOOM, (w - 2 * pad) / max(1.0, name)))
+        return QRectF(cx - w / 2, cy - h / 2, w, h), zoom
+
     def _areas(self) -> QRect:
         """Where the pill and the dot are now (tab-bar coordinates, with room for the pen)."""
         s, area = self.s, QRect()
         target = self._rect(self._glide_index())
-        if s['alpha'] > 0.01 and target is not None:
+        lens = self._lens_geometry() if LIQUID else None
+        if lens is not None:
+            # the whole bubble with its shadow and rim (it can be wider than the pill)
+            area = lens[0].adjusted(-8, -6, 8, 8).toAlignedRect()
+        elif s['alpha'] > 0.01 and target is not None:
             area = QRect(int(s['x0']) - 12, int(target.top()) - 6,
                          int(s['x1'] - s['x0']) + 24, int(target.height()) + 12)
         active = self._rect(self.bar.currentIndex())
@@ -448,22 +493,11 @@ class _TabFx(QObject):
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         target = self._rect(self._glide_index())
-        if LIQUID and s['alpha'] > 0.01 and target is not None:
-            width = max(0.0, s['x1'] - s['x0'])
-            scale = s['press'] * s['pop']
-            squash = 1 - _clamp((width / max(target.width(), 1) - 1) * 0.3, 0, 0.14)
-            cx = (s['x0'] + s['x1']) / 2
-            cy = target.center().y()
-            h = (target.height() - 4) * (0.80 + 0.20 * LENS_BUBBLE) * scale * squash
-            # The name must fit inside the bubble: never narrower than the name with some
-            # room, and the name is magnified only as far as it still fits (tight tabs: not)
-            name = self._name_width(self._glide_index())
-            pad = max(5.0, h * (0.22 + 0.16 * LENS_BUBBLE))
-            w = max(width * scale - 2, name + 2 * pad)
-            zoom = max(1.0, min(LENS_ZOOM, (w - 2 * pad) / max(1.0, name)))
-            dark = widget.palette().windowText().color().lightness() > 128
-            self._paint_lens(p, QRectF(cx - w / 2, cy - h / 2, w, h), s['alpha'], accent, dark,
-                             zoom)
+        if LIQUID:                       # the bubble only (no pill, no dot)
+            lens = self._lens_geometry()
+            if lens is not None:
+                dark = widget.palette().windowText().color().lightness() > 128
+                self._paint_lens(p, lens[0], s['alpha'], accent, dark, lens[1])
             return
         if s['alpha'] > 0.01 and target is not None:
             width = max(0.0, s['x1'] - s['x0'])

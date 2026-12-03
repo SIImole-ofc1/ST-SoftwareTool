@@ -1,8 +1,8 @@
 """Scrolling effects for every list, table and tree in the app (Mac and Windows), after
 React Bits' AnimatedList:
 
-  * rows pop in with a spring as they scroll into view (from above or below), and when a list
-    first appears or is filled again they come in one after another
+  * when a list first appears or is filled again, its rows ease in one after another (they
+    stay put while scrolling: a row is where it looks when it is clicked)
   * rows fade out at the top / bottom edge while there is more to scroll
   * a ring glides with a spring to the selected row
   * a mouse wheel scrolls smoothly instead of jumping (trackpads are already smooth: untouched)
@@ -23,33 +23,17 @@ import shiboken6
 from PySide6.QtCore import QEvent, QObject, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QListView,
-                               QStyledItemDelegate, QTableView, QWidget)
+                               QStyledItemDelegate, QWidget)
 
 ENABLED = True
 
-POP_MS = 620            # row position / scale spring
-FADE_MS = 300           # row opacity
-STAGGER = 0.045         # s between rows when a list appears
-STAGGER_MAX = 0.40
+POP_MS = 420            # row position / scale (eases in, no overshoot)
+FADE_MS = 260           # row opacity
+STAGGER = 0.03          # s between rows when a list appears
+STAGGER_MAX = 0.25
 EDGE_PX = 44            # height of the edge fades
-SHIFT_PX = 12           # how far a row travels in
-WHEEL_MS = 230          # smooth wheel scroll
-
-# The component's spring (CSS linear() easing): a little overshoot, then settles
-_SPRING = (0, 0.0603, 0.2033, 0.3821, 0.5633, 0.7258, 0.8584, 0.9574, 1.0242, 1.0634, 1.0809,
-           1.0828, 1.0747, 1.0613, 1.046, 1.0313, 1.0186, 1.0085, 1.0012, 0.9965, 0.994, 0.9931,
-           0.9933, 0.9941, 0.9953, 0.9966, 0.9978, 0.9988, 1)
-
-
-def _spring(t: float) -> float:
-    if t <= 0:
-        return 0.0
-    if t >= 1:
-        return 1.0
-    x = t * (len(_SPRING) - 1)
-    i = int(x)
-    return _SPRING[i] + (_SPRING[i + 1] - _SPRING[i]) * (x - i)
-
+SHIFT_PX = 8            # how far a row travels in
+WHEEL_MS = 240          # smooth wheel scroll
 
 def _ease_out(t: float) -> float:          # ≈ cubic-bezier(0.22, 1, 0.36, 1)
     t = min(1.0, max(0.0, t))
@@ -183,9 +167,9 @@ class _Fx(QObject):
         super().__init__(area)
         self.area = area
         self.view: Optional[QAbstractItemView] = area if isinstance(area, QAbstractItemView) else None
-        # Big live tables (Task Manager, Services …) repaint expensively: their rows don't pop
-        # in while scrolling — only when the table is filled (edges and the ring still move)
-        self.pop_on_scroll = not isinstance(area, QTableView)
+        # Rows don't pop in while scrolling (only when a list is shown or filled): moving rows
+        # were hard to click exactly, and every frame of it had to repaint the whole list
+        self.pop_on_scroll = False
         self.rows: dict = {}          # key → (start, direction)   rows animating in
         self.shown: dict = {}         # key → (top, bottom)         rows in view (content coords)
         self.entrance_until = 0.0
@@ -292,7 +276,7 @@ class _Fx(QObject):
             if t >= POP_MS:
                 del self.rows[key]
             else:
-                pos = _spring(t / POP_MS)
+                pos = _ease_out(t / POP_MS)                  # calm: no overshoot
                 opacity = _ease_out(t / FADE_MS)
                 if REDUCED:
                     dy = direction * 4 * (1 - _ease_out(t / FADE_MS))
@@ -423,7 +407,7 @@ class _Fx(QObject):
 
     def _step_ring(self, dt: float) -> bool:
         m = self.ring
-        omega, zeta = 30.0, 0.78                        # the component's spring
+        omega, zeta = 36.0, 1.0      # straight to the clicked row, quickly, without bouncing past
         steps = max(1, int(dt / (1 / 240)) + 1)
         h = dt / steps
         for _ in range(steps):
@@ -467,7 +451,7 @@ class _Fx(QObject):
             bar.setValue(to)
             self.wheel = None
             return False
-        bar.setValue(round(frm + (to - frm) * (1 - (1 - t) ** 3)))
+        bar.setValue(round(frm + (to - frm) * (1 - (1 - t) ** 4)))   # soft landing
         return True
 
     # driver -----------------------------------------------------------------
