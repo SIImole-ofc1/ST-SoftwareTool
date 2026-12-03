@@ -374,6 +374,86 @@ class StepDialog(QDialog):
             combo.currentIndexChanged.connect(lambda *_: tab.setEnabled(combo.currentData() == 'gui'))
         elif kind == 'notify':
             self._line('text', 'Message:', 'e.g. All set!')
+        elif kind == 'claude_open':
+            hint = ('Opens the Claude app (or brings it to the front). Without the app, a new '
+                    'chat opens on claude.ai in your browser.')
+        elif kind == 'claude_ask':
+            edit = QPlainTextEdit(s.get('prompt', ''))
+            edit.setPlaceholderText('e.g. Summarise the news about electric cars in 5 points')
+            edit.setFixedHeight(90)
+            self._fields['prompt'] = edit
+            self._form.addRow('Ask:', edit)
+            where = QComboBox()
+            where.addItem('The Claude app' + ('' if auto.claude_app_path() or IS_WINDOWS
+                                              else ' (not installed: claude.ai is used)'), 'app')
+            where.addItem('claude.ai in the browser', 'web')
+            where.setCurrentIndex(max(0, where.findData(s.get('where', 'app'))))
+            self._fields['where'] = where
+            self._form.addRow('In:', where)
+            new_chat = QCheckBox('Start a new chat')
+            new_chat.setChecked(bool(s.get('new_chat', True)))
+            self._fields['new_chat'] = new_chat
+            self._form.addRow('', new_chat)
+            send = QCheckBox('Send it (press Return) — untick to finish writing it yourself')
+            send.setChecked(bool(s.get('send', True)))
+            self._fields['send'] = send
+            self._form.addRow('', send)
+            hint = ('Brings Claude to the front, starts a new chat and types your question in '
+                    '(each new line with Shift+Return), then sends it. Leave it empty to just '
+                    'open a new chat. On claude.ai the question is filled into a new chat.'
+                    + (' Typing needs Privacy & Security › Accessibility for ST (ST asks the '
+                       'first time).' if IS_MAC else ''))
+        elif kind == 'volume':
+            act = QComboBox()
+            for key, label in auto.VOLUME_ACTIONS.items():
+                act.addItem(label, key)
+            act.setCurrentIndex(max(0, act.findData(s.get('action', 'set'))))
+            self._fields['action'] = act
+            self._form.addRow('Do:', act)
+            level = QSpinBox()
+            level.setRange(0, 100)
+            level.setSuffix(' %')
+            level.setValue(int(s.get('level', 50)))
+            self._fields['level'] = level
+            self._form.addRow('Volume:', level)
+            level.setEnabled(act.currentData() == 'set')
+            act.currentIndexChanged.connect(lambda *_: level.setEnabled(act.currentData() == 'set'))
+        elif kind == 'media':
+            act = QComboBox()
+            for key, label in auto.MEDIA_ACTIONS.items():
+                act.addItem(label, key)
+            act.setCurrentIndex(max(0, act.findData(s.get('action', 'playpause'))))
+            self._fields['action'] = act
+            self._form.addRow('Do:', act)
+            hint = ('For Apple Music, Spotify and players in a browser (then like the ⏯ ⏭ ⏮ '
+                    'keys).' if IS_MAC else 'For the player Windows shows (Spotify, a browser '
+                    '…), like the ⏯ ⏭ ⏮ keys.')
+        elif kind == 'speak':
+            self._line('text', 'Say:', 'e.g. Time for a break!')
+            hint = 'Read out loud with the ' + ('Mac’s' if IS_MAC else 'Windows') + ' voice.'
+        elif kind == 'dark_mode':
+            mode = QComboBox()
+            for key, label in auto.DARK_MODES.items():
+                mode.addItem(label, key)
+            mode.setCurrentIndex(max(0, mode.findData(s.get('mode', 'toggle'))))
+            self._fields['mode'] = mode
+            self._form.addRow('Switch to:', mode)
+            hint = (('The whole Mac switches (macOS asks once to let ST control System Events).'
+                     if IS_MAC else 'Windows and its apps switch.'))
+        elif kind == 'screenshot':
+            self._line('folder', 'Save in:', '~/Desktop', ('Choose…', self._choose_folder)
+                       ).setText(s.get('folder', '~/Desktop'))
+            hint = ('The whole screen, saved as a picture. '
+                    + ('macOS asks once to allow screen recording for ST.' if IS_MAC else ''))
+        elif kind == 'clipboard':
+            edit = QPlainTextEdit(s.get('text', ''))
+            edit.setFixedHeight(70)
+            self._fields['text'] = edit
+            self._form.addRow('Text:', edit)
+            hint = 'Ready to paste anywhere with ' + ('⌘V.' if IS_MAC else 'Ctrl+V.')
+        elif kind == 'lock':
+            hint = ('Locks the screen, like ' + ('⌃⌘Q (needs Privacy & Security › Accessibility '
+                                                  'for ST).' if IS_MAC else 'Win+L.'))
         self.hint.setText(hint)
         self.hint.setVisible(bool(hint))
 
@@ -399,6 +479,11 @@ class StepDialog(QDialog):
                                                   'Programs (*.exe *.lnk *.bat *.cmd);;All files (*)')
         if path:
             edit.setText(path)
+
+    def _choose_folder(self, edit: QLineEdit):
+        folder = QFileDialog.getExistingDirectory(self, 'Save screenshots in')
+        if folder:
+            edit.setText(folder)
 
     def _choose_path(self, edit: QLineEdit):
         menu = QMenu(self)
@@ -445,8 +530,11 @@ class StepDialog(QDialog):
             except ValueError as exc:
                 QMessageBox.warning(self, 'Shortcut', str(exc))
                 return
-        for key, need in (('app', 'an app'), ('url', 'a website'), ('path', 'a file or folder'),
-                          ('command', 'a command')):
+        needs = [('app', 'an app'), ('url', 'a website'), ('path', 'a file or folder'),
+                 ('command', 'a command')]
+        if step['type'] in ('speak', 'clipboard'):
+            needs.append(('text', 'the text'))
+        for key, need in needs:
             if key in step and not str(step[key]).strip():
                 QMessageBox.warning(self, 'Automation', f'Please enter {need}.')
                 return
@@ -571,8 +659,10 @@ class AutomationView(QWidget):
         self._btn_add.setText('Add Step ▾')
         self._btn_add.setPopupMode(QToolButton.InstantPopup)
         add_menu = QMenu(self._btn_add)
-        for key, label in auto.STEP_TYPES.items():
-            add_menu.addAction(label, lambda k=key: self._add_step(k))
+        for group, keys in auto.STEP_GROUPS:              # by topic, e.g. Claude, Sound & Music
+            sub = add_menu.addMenu(group)
+            for key in keys:
+                sub.addAction(auto.STEP_TYPES[key], lambda k=key: self._add_step(k))
         self._btn_add.setMenu(add_menu)
         self._btn_edit = QPushButton('Edit…')
         self._btn_edit.clicked.connect(self._edit_step)
@@ -923,6 +1013,11 @@ class AutomationView(QWidget):
                 if hasattr(mw, '_notify'):
                     mw._notify('ST-SoftwareTool  —  Automation', step.get('text', ''))
                 result = (True, 'Shown')
+            elif step.get('type') == 'clipboard':
+                QApplication.clipboard().setText(step.get('text', ''))
+                result = (True, 'Copied')
+            elif step.get('type') == 'screenshot':          # (Windows; macOS uses screencapture)
+                result = self._screenshot(step.get('folder', ''))
             elif hasattr(mw, 'automation_st_action'):
                 result = mw.automation_st_action(step)
             else:
@@ -931,6 +1026,20 @@ class AutomationView(QWidget):
             result = (False, str(exc))
         if self._runner is not None:
             self._runner.ui_answer(*result)
+
+    @staticmethod
+    def _screenshot(folder: str):
+        """The whole screen (every display), saved as a PNG."""
+        from PySide6.QtGui import QGuiApplication
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return False, 'No screen'
+        area = screen.virtualGeometry()
+        picture = screen.grabWindow(0, area.x(), area.y(), area.width(), area.height())
+        path = auto.screenshot_path(folder)
+        if picture.isNull() or not picture.save(path):
+            return False, 'Could not save the screenshot'
+        return True, f'Saved {path}'
 
     def _on_done(self, a: dict, ok: int, bad: int, stopped: bool):
         when = datetime.now().strftime('%H:%M')

@@ -1,9 +1,12 @@
 """Automation: one-click buttons that run a list of steps (the Automation tab).
 
 An automation is {'id', 'name', 'steps': [step, …]}; a step is {'type': …, **fields}. They
-are kept in settings['automations']. Step types (STEP_TYPES) can open and quit apps, open
-websites / files / folders, hide or close every window, run a command, wait, click somewhere
-on the screen, press a keyboard shortcut, type text, and control ST itself ('st').
+are kept in settings['automations']. Step types (STEP_TYPES, grouped in STEP_GROUPS for the Add
+Step menu) can open and quit apps, open websites / files / folders, hide or close every window,
+open Claude or ask it something (the Claude app, else claude.ai), click, press shortcuts, type
+text, set the volume and control the music, say something out loud, switch Light / Dark mode,
+take a screenshot, copy text, lock the screen, run a command, wait, show a notification and
+control ST itself ('st').
 
 run_step() does one step on this computer and returns (ok, message). It runs on a worker
 thread (ui/automation_view.py); 'st' and 'notify' steps are handed back to the UI thread.
@@ -17,6 +20,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.parse
 import uuid
 import webbrowser
 from typing import Callable, Dict, List, Optional, Tuple
@@ -28,20 +32,48 @@ NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
 # ── step types ────────────────────────────────────────────────────────────────
 
 STEP_TYPES: Dict[str, str] = {
-    'open_app':   'Open an app',
-    'quit_app':   'Quit an app',
-    'open_url':   'Open a website',
-    'open_path':  'Open a file or folder',
-    'hide_all':   'Hide all windows (show the desktop)',
-    'quit_all':   'Close all apps',
-    'shell':      'Run a command',
-    'wait':       'Wait',
-    'click':      'Click on the screen',
-    'keys':       'Press a keyboard shortcut in an app',
-    'type_text':  'Type text into an app',
-    'st':         'ST-SoftwareTool action',
-    'notify':     'Show a notification',
+    'open_app':    'Open an app',
+    'quit_app':    'Quit an app',
+    'open_url':    'Open a website',
+    'open_path':   'Open a file or folder',
+    'hide_all':    'Hide all windows (show the desktop)',
+    'quit_all':    'Close all apps',
+    'claude_open': 'Open Claude',
+    'claude_ask':  'Ask Claude something',
+    'click':       'Click on the screen',
+    'keys':        'Press a keyboard shortcut in an app',
+    'type_text':   'Type text into an app',
+    'volume':      'Set the volume / mute',
+    'media':       'Control the music (play, pause, next)',
+    'speak':       'Say something out loud',
+    'dark_mode':   'Switch Light / Dark mode',
+    'screenshot':  'Take a screenshot',
+    'clipboard':   'Copy text to the clipboard',
+    'lock':        'Lock the screen',
+    'shell':       'Run a command',
+    'wait':        'Wait',
+    'notify':      'Show a notification',
+    'st':          'ST-SoftwareTool action',
 }
+
+# The Add Step menu, by topic
+STEP_GROUPS = (
+    ('Apps, Files && Websites', ('open_app', 'quit_app', 'open_url', 'open_path', 'hide_all',
+                                 'quit_all')),
+    ('Claude', ('claude_open', 'claude_ask')),
+    ('Keyboard && Mouse', ('click', 'keys', 'type_text')),
+    ('Sound && Music', ('volume', 'media', 'speak')),
+    ('System', ('dark_mode', 'screenshot', 'clipboard', 'lock', 'shell')),
+    ('Timing, Notifications && ST', ('wait', 'notify', 'st')),
+)
+
+VOLUME_ACTIONS = {'set': 'Set the volume to', 'up': 'Turn it up (+10%)',
+                  'down': 'Turn it down (−10%)', 'mute': 'Mute', 'unmute': 'Unmute'}
+MEDIA_ACTIONS = {'playpause': 'Play / pause', 'next': 'Next song', 'previous': 'Previous song'}
+DARK_MODES = {'dark': 'Dark mode', 'light': 'Light mode', 'toggle': 'Switch between the two'}
+
+CLAUDE_BUNDLE = 'com.anthropic.claudefordesktop'     # the Claude app (macOS)
+CLAUDE_WEB = 'https://claude.ai/new'
 
 ST_ACTIONS: Dict[str, str] = {
     'show_window':    'Show the ST window',
@@ -102,6 +134,32 @@ def describe(step: dict) -> str:
         return f'ST: {action}'
     if t == 'notify':
         return f'{label}: {step.get("text", "")}'
+    if t == 'claude_ask':
+        q = ' '.join((step.get('prompt') or '').split())
+        where = ' (claude.ai)' if step.get('where') == 'web' else ''
+        if not q:
+            return f'Open a new chat in Claude{where}'
+        tail = ' — and send it' if step.get('send', True) else ' — you send it'
+        return f'Ask Claude{where}: "{q[:40]}{"…" if len(q) > 40 else ""}"{tail}'
+    if t == 'volume':
+        act = step.get('action', 'set')
+        if act == 'set':
+            return f'Set the volume to {int(step.get("level", 50))}%'
+        return {'up': 'Volume up (+10%)', 'down': 'Volume down (−10%)', 'mute': 'Mute the sound',
+                'unmute': 'Unmute the sound'}.get(act, label)
+    if t == 'media':
+        return 'Music: ' + MEDIA_ACTIONS.get(step.get('action', 'playpause'), 'Play / pause').lower()
+    if t == 'speak':
+        text = step.get('text', '')
+        return f'Say "{text[:40]}{"…" if len(text) > 40 else ""}"'
+    if t == 'dark_mode':
+        return {'dark': 'Switch to Dark mode', 'light': 'Switch to Light mode'}.get(
+            step.get('mode', 'toggle'), 'Switch between Light and Dark mode')
+    if t == 'screenshot':
+        return f'Take a screenshot (saved in {step.get("folder") or "~/Desktop"})'
+    if t == 'clipboard':
+        text = ' '.join((step.get('text') or '').split())
+        return f'Copy "{text[:40]}{"…" if len(text) > 40 else ""}" to the clipboard'
     return label
 
 
@@ -139,6 +197,43 @@ def templates() -> List[dict]:
             {'type': 'st', 'action': 'quick_scan'}]},
         {'name': 'ST Terminal', 'steps': [
             {'type': 'st', 'action': 'show_window'}, {'type': 'st', 'action': 'terminal'}]},
+        # Claude
+        {'name': 'Open Claude', 'steps': [{'type': 'claude_open'}]},
+        {'name': 'New Claude Chat', 'steps': [
+            {'type': 'claude_ask', 'prompt': '', 'new_chat': True, 'send': False}]},
+        {'name': 'Plan My Day with Claude', 'steps': [
+            {'type': 'claude_ask', 'new_chat': True, 'send': False,
+             'prompt': 'Help me plan my day. Here is what I need to get done today:\n'}]},
+        {'name': 'Ask Claude About the Clipboard', 'steps': [
+            {'type': 'claude_ask', 'new_chat': True, 'send': False,
+             'prompt': 'Please explain this simply:\n'},
+            {'type': 'keys', 'keys': 'cmd+v' if IS_MAC else 'ctrl+v', 'target': 'Claude'},
+            {'type': 'keys', 'keys': 'return', 'target': 'Claude'}]},
+        # Sound, music and the screen
+        {'name': 'Focus for 25 Minutes', 'steps': [
+            {'type': 'hide_all'},
+            {'type': 'volume', 'action': 'mute'},
+            {'type': 'notify', 'text': 'Focus time: 25 minutes. The sound is off until then.'},
+            {'type': 'wait', 'seconds': 1500},
+            {'type': 'volume', 'action': 'unmute'},
+            {'type': 'notify', 'text': 'Time for a 5-minute break!'},
+            {'type': 'speak', 'text': 'Time for a short break.'}]},
+        {'name': 'Music Break', 'steps': [
+            {'type': 'volume', 'action': 'set', 'level': 40},
+            {'type': 'media', 'action': 'playpause'},
+            {'type': 'notify', 'text': 'Enjoy the music.'}]},
+        {'name': 'Next Song', 'steps': [{'type': 'media', 'action': 'next'}]},
+        {'name': 'Dark Mode', 'steps': [{'type': 'dark_mode', 'mode': 'dark'}]},
+        {'name': 'Light Mode', 'steps': [{'type': 'dark_mode', 'mode': 'light'}]},
+        {'name': 'Screenshot to Desktop', 'steps': [
+            {'type': 'screenshot', 'folder': '~/Desktop'},
+            {'type': 'notify', 'text': 'Screenshot saved on your Desktop.'}]},
+        {'name': 'Lock Screen', 'steps': [{'type': 'lock'}]},
+        {'name': 'End of the Day', 'steps': [
+            {'type': 'notify', 'text': 'Closing your apps — good work today!'},
+            {'type': 'quit_all', 'keep': KEEP_DEFAULT},
+            {'type': 'wait', 'seconds': 3},
+            {'type': 'lock'}]},
     ]
 
 
@@ -732,6 +827,238 @@ def _type_text(text: str) -> Tuple[bool, str]:
     return False, 'Not supported on this system'
 
 
+# ── Claude ───────────────────────────────────────────────────────────────────
+
+def claude_app_path() -> Optional[str]:
+    """Where the Claude desktop app is, or None."""
+    try:
+        if IS_MAC:
+            for p in ('/Applications/Claude.app', os.path.expanduser('~/Applications/Claude.app')):
+                if os.path.isdir(p):
+                    return p
+            r = subprocess.run(['mdfind', f'kMDItemCFBundleIdentifier == "{CLAUDE_BUNDLE}"'],
+                               capture_output=True, text=True, timeout=5)
+            for line in r.stdout.splitlines():
+                if line.endswith('.app') and os.path.isdir(line):
+                    return line
+        elif IS_WINDOWS:
+            local = os.environ.get('LOCALAPPDATA', '')
+            for p in (os.path.join(local, 'AnthropicClaude', 'claude.exe'),
+                      os.path.join(local, 'Programs', 'Claude', 'Claude.exe'),
+                      os.path.join(local, 'Programs', 'claude', 'claude.exe')):
+                if os.path.isfile(p):
+                    return p
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _claude_open() -> Tuple[bool, str]:
+    """Open (or bring forward) the Claude app; without it, a new chat on claude.ai."""
+    path = claude_app_path()
+    try:
+        if IS_MAC and path:
+            r = subprocess.run(['open', path], capture_output=True, text=True, timeout=30)
+            if r.returncode == 0:
+                return True, 'Opened Claude'
+        elif IS_WINDOWS:
+            if path:
+                os.startfile(path)
+                return True, 'Opened Claude'
+            try:
+                os.startfile('claude://')            # the app installed some other way
+                return True, 'Opened Claude'
+            except OSError:
+                pass
+    except (OSError, subprocess.SubprocessError):
+        pass
+    webbrowser.open(CLAUDE_WEB)
+    return True, 'The Claude app is not installed here — opened claude.ai instead'
+
+
+def _front_app() -> str:
+    """macOS: the bundle id of the app in front; Windows: its program name (claude.exe)."""
+    try:
+        if IS_MAC:
+            from core import mac_appkit as mk
+            vp = ctypes.c_void_p
+            ws = mk._send(vp)(mk._cls(b'NSWorkspace'), mk._sel(b'sharedWorkspace'))
+            app = mk._send(vp)(ws, mk._sel(b'frontmostApplication'))
+            ident = mk._send(vp)(app, mk._sel(b'bundleIdentifier')) if app else None
+            raw = mk._send(ctypes.c_char_p)(ident, mk._sel(b'UTF8String')) if ident else None
+            return raw.decode('utf-8', 'replace') if raw else ''
+        if IS_WINDOWS:
+            import psutil
+            from ctypes import wintypes
+            hwnd = ctypes.windll.user32.GetForegroundWindow()
+            pid = wintypes.DWORD()
+            ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            return psutil.Process(pid.value).name().lower()
+    except Exception:
+        pass
+    return ''
+
+
+def _claude_in_front() -> bool:
+    front = _front_app()
+    return front == CLAUDE_BUNDLE if IS_MAC else front == 'claude.exe'
+
+
+def _claude_ask(prompt: str, new_chat: bool, send: bool, where: str,
+                should_stop: Optional[Callable[[], bool]] = None) -> Tuple[bool, str]:
+    """Ask Claude: the Claude app comes to the front, a new chat is started, the question is
+    typed in (Shift+Return between its lines — Return alone would send it) and sent. On
+    claude.ai (chosen, or no app installed) a new chat opens with the question filled in."""
+    prompt = (prompt or '').lstrip('\n')     # (a line break at the end: you go on writing there)
+    app = claude_app_path() is not None or IS_WINDOWS
+    if where == 'web' or not app:
+        url = CLAUDE_WEB + ('?q=' + urllib.parse.quote(prompt) if prompt else '')
+        if not webbrowser.open(url):
+            return False, 'Could not open claude.ai'
+        return True, 'Opened a new chat on claude.ai' + (' with your question' if prompt else '')
+    ok, msg = _claude_open()
+    if not ok:
+        return ok, msg
+    if 'claude.ai' in msg:                               # no app after all: the website opened
+        return True, msg
+    end = time.monotonic() + 15                          # it may still be starting
+    while not _claude_in_front():
+        if should_stop and should_stop():
+            return False, 'Stopped'
+        if time.monotonic() > end:
+            return False, 'Claude did not come to the front'
+        time.sleep(0.2)
+    time.sleep(0.8)                                      # let its window settle
+    if new_chat:
+        ok, msg = _keys('cmd+n' if IS_MAC else 'ctrl+n')
+        if not ok:
+            return ok, msg
+        time.sleep(1.0)
+    if not prompt:
+        return True, 'Claude is ready' + (' with a new chat' if new_chat else '')
+    for i, line in enumerate(prompt.split('\n')):
+        if should_stop and should_stop():
+            return False, 'Stopped'
+        if i:
+            ok, msg = _keys('shift+return')              # a new line in the message
+            if not ok:
+                return ok, msg
+        if line:
+            ok, msg = _type_text(line)
+            if not ok:
+                return ok, msg
+    if send:
+        time.sleep(0.3)
+        ok, msg = _keys('return')
+        if not ok:
+            return ok, msg
+        return True, 'Asked Claude'
+    return True, 'Typed your question into Claude (not sent)'
+
+
+# ── sound, the screen and the system ───────────────────────────────────────
+
+def _volume(action: str, level: int) -> Tuple[bool, str]:
+    from core import media
+    if action == 'set':
+        level = max(0, min(100, int(level)))
+        media.set_volume(level)
+        return True, f'Volume {level}%'
+    vol, muted = media.volume()
+    if action == 'mute':
+        if not muted:
+            media.toggle_mute()
+        return True, 'Sound muted'
+    if action == 'unmute':
+        if muted:
+            media.toggle_mute()
+        return True, 'Sound on'
+    new = max(0, min(100, vol + (10 if action == 'up' else -10)))
+    media.set_volume(new)
+    return True, f'Volume {new}%'
+
+
+def _media(action: str) -> Tuple[bool, str]:
+    from core import media
+    action = action if action in MEDIA_ACTIONS else 'playpause'
+    if media.control(action):
+        return True, MEDIA_ACTIONS[action]
+    return False, ('No music app answered' + (' (media keys need Privacy & Security › '
+                                               'Accessibility for ST)' if IS_MAC else ''))
+
+
+def _speak(text: str) -> Tuple[bool, str]:
+    text = (text or '').strip()
+    if not text:
+        return False, 'Nothing to say'
+    if IS_MAC:
+        r = subprocess.run(['say', '-f', '-'], input=text, text=True, capture_output=True,
+                           timeout=600)
+        return r.returncode == 0, 'Said it' if r.returncode == 0 else (r.stderr.strip() or 'Could not speak')
+    if IS_WINDOWS:
+        script = ('Add-Type -AssemblyName System.Speech; '
+                  '(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak($env:ST_SAY)')
+        r = subprocess.run(['powershell', '-NoProfile', '-Command', script], capture_output=True,
+                           text=True, timeout=600, env=dict(os.environ, ST_SAY=text),
+                           creationflags=NO_WINDOW)
+        return r.returncode == 0, 'Said it' if r.returncode == 0 else (r.stderr.strip()[:160] or 'Could not speak')
+    return False, 'Not supported on this system'
+
+
+def _dark_mode(mode: str) -> Tuple[bool, str]:
+    if IS_MAC:
+        value = {'dark': 'true', 'light': 'false'}.get(mode, 'not dark mode')
+        r = subprocess.run(['osascript', '-e', 'tell application "System Events" to tell '
+                            f'appearance preferences to set dark mode to {value}'],
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            return False, ('macOS did not allow it — allow ST-SoftwareTool to control "System '
+                           'Events" in System Settings › Privacy & Security › Automation')
+        return True, {'dark': 'Dark mode on', 'light': 'Light mode on'}.get(mode, 'Switched')
+    if IS_WINDOWS:
+        import winreg
+        path = r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0,
+                            winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+            try:
+                light_now = winreg.QueryValueEx(key, 'AppsUseLightTheme')[0]
+            except OSError:
+                light_now = 1
+            light = {'dark': 0, 'light': 1}.get(mode, 0 if light_now else 1)
+            for name in ('AppsUseLightTheme', 'SystemUsesLightTheme'):
+                winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, light)
+        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, 'ImmersiveColorSet',
+                                                 0x0002, 2000, None)   # tell every app
+        return True, 'Light mode on' if light else 'Dark mode on'
+    return False, 'Not supported on this system'
+
+
+def screenshot_path(folder: str) -> str:
+    """Where a screenshot step saves its picture (the folder is made if needed)."""
+    folder = os.path.expanduser((folder or '').strip() or '~/Desktop')
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, time.strftime('Screenshot %Y-%m-%d at %H.%M.%S.png'))
+
+
+def _screenshot_mac(folder: str) -> Tuple[bool, str]:
+    path = screenshot_path(folder)
+    r = subprocess.run(['screencapture', '-x', path], capture_output=True, timeout=60)
+    if r.returncode != 0 or not os.path.exists(path):
+        return False, ('macOS did not allow the screenshot — allow ST-SoftwareTool in System '
+                       'Settings › Privacy & Security › Screen & System Audio Recording')
+    return True, f'Saved {path}'
+
+
+def _lock() -> Tuple[bool, str]:
+    if IS_MAC:
+        ok, msg = _keys('ctrl+cmd+q')                   # macOS's own Lock Screen shortcut
+        return (True, 'Locked the screen') if ok else (ok, msg)
+    if IS_WINDOWS:
+        ok = bool(ctypes.windll.user32.LockWorkStation())
+        return ok, 'Locked the screen' if ok else 'Windows did not lock the screen'
+    return False, 'Not supported on this system'
+
+
 def run_step(step: dict, ui: Optional[Callable[[dict], Tuple[bool, str]]] = None,
              should_stop: Optional[Callable[[], bool]] = None) -> Tuple[bool, str]:
     """Do one step. ui(step) does 'st' / 'notify' steps on the UI thread."""
@@ -806,7 +1133,25 @@ def run_step(step: dict, ui: Optional[Callable[[dict], Tuple[bool, str]]] = None
             if t == 'keys':
                 return _keys(step.get('keys', ''))
             return _type_text(step.get('text', ''))
-        if t in ('st', 'notify'):
+        if t == 'claude_open':
+            return _claude_open()
+        if t == 'claude_ask':
+            return _claude_ask(step.get('prompt', ''), bool(step.get('new_chat', True)),
+                               bool(step.get('send', True)), step.get('where', 'app'),
+                               should_stop)
+        if t == 'volume':
+            return _volume(step.get('action', 'set'), int(step.get('level', 50)))
+        if t == 'media':
+            return _media(step.get('action', 'playpause'))
+        if t == 'speak':
+            return _speak(step.get('text', ''))
+        if t == 'dark_mode':
+            return _dark_mode(step.get('mode', 'toggle'))
+        if t == 'screenshot' and IS_MAC:
+            return _screenshot_mac(step.get('folder', ''))
+        if t == 'lock':
+            return _lock()
+        if t in ('st', 'notify', 'clipboard', 'screenshot'):   # done by ST's window (UI thread)
             if ui is None:
                 return False, 'Needs the ST window'
             return ui(step)
