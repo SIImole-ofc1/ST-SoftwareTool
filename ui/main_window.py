@@ -36,6 +36,7 @@ class MainWindow(QMainWindow):
         # exists. Opaque themes paint a solid background, so they look the same.
         self._backdrop = glass.MacBackdrop(self, on_radius_ready=self._glass_radius_ready)
         self._win_glass = False          # Windows: Glass paints the frosted wallpaper itself
+        self._mac_glass = False          # macOS: the system's blur is behind the see-through window
         self._glass_native = glass.native_blur_supported()
         if self._glass_native:
             self.setAttribute(Qt.WA_TranslucentBackground)
@@ -780,20 +781,24 @@ class MainWindow(QMainWindow):
             self._backdrop.refresh_radius()      # macOS may have rebuilt the blur
 
     def paint_glass_backdrop(self, p, widget) -> bool:
-        """Windows Glass: paint the window's backdrop — the desktop wallpaper, frosted, and the
-        tint — for the area of `widget` (this window or something inside it), in its own
-        coordinates. Used by the window itself and by anything drawn over it that must look
-        the same (the tab switch animation). False when Windows Glass is off."""
-        if not self._win_glass:
+        """Glass themes: paint the window's backdrop for the area of `widget` (this window or
+        something inside it), in its own coordinates — on Windows the desktop wallpaper,
+        frosted, then the tint; on macOS the tint (the system's blur is behind the see-through
+        window: Qt never paints a see-through window's own stylesheet background, so the tint
+        is painted here). Used by the window itself and by anything drawn over it that must look
+        the same (the tab switch animation). False when no glass backdrop is painted."""
+        if not (self._win_glass or self._mac_glass):
             return False
         from PySide6.QtCore import QPoint, QRect, QRectF
         from PySide6.QtGui import QLinearGradient
         from ui import win_glass
         lk = glass.look(self.manager.settings, self._glass_theme() or glass.THEME_KEY)
         rect = QRectF(widget.rect())
-        win_glass.paint(p, QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size()), rect,
-                        glass.frost(lk['blur']), lk['saturation'] / 100.0)
-        top, bottom = glass.window_tint(lk['gloss'], lk['blur'], lk=lk)
+        if self._win_glass:
+            win_glass.paint(p, QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size()), rect,
+                            glass.frost(lk['blur']), lk['saturation'] / 100.0)
+        top, bottom = glass.window_tint(lk['gloss'], lk['blur'], lk=lk,
+                                        radius_control=self._win_glass or self._backdrop.radius_control)
         off = widget.mapTo(self, QPoint(0, 0)) if widget is not self else QPoint(0, 0)
         grad = QLinearGradient(0, -off.y(), 0, self.height() - off.y())   # the window's gradient
         grad.setColorAt(0, top)
@@ -802,8 +807,9 @@ class MainWindow(QMainWindow):
         return True
 
     def paintEvent(self, event):
-        if self._win_glass:
-            # Windows Glass: the desktop wallpaper behind the window, frosted, then the tint
+        if self._win_glass or self._mac_glass:
+            # Windows: the desktop wallpaper behind the window, frosted, then the tint;
+            # macOS: the tint over the system's blur
             from PySide6.QtGui import QPainter
             p = QPainter(self)
             self.paint_glass_backdrop(p, self)
@@ -819,6 +825,13 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         if self._glass_theme() and not self._backdrop.attached:
             self._apply_theme()   # the native backdrop needs an on-screen window
+
+    def _set_glass_qss(self, qss: str) -> None:
+        """Restyle only when the stylesheet really changed (restyling every widget is slow;
+        Tint, Blur and Saturation are painted / set natively), then repaint the backdrop."""
+        if qss != self.styleSheet():
+            self.setStyleSheet(qss)
+        self.update()
 
     def _glass_qss(self, lk: dict, native: bool, dark: bool, painted: bool) -> str:
         if lk['theme'] == glass.LIQUID_KEY:
@@ -839,14 +852,15 @@ class MainWindow(QMainWindow):
             if IS_WINDOWS:
                 # the frosted wallpaper + tint are painted in paintEvent()
                 self._win_glass = True
-                self.setStyleSheet(self._glass_qss(lk, True, dark, painted=True))
-                self.update()
+                self._set_glass_qss(self._glass_qss(lk, True, dark, painted=True))
                 return
             native = self._backdrop.apply(True, lk['blur'], dark, glass.native_saturation(lk)) \
                 if self.isVisible() else self._glass_native
-            self.setStyleSheet(self._glass_qss(lk, native, dark, painted=False))
+            # macOS: the tint is painted in paintEvent() over the system's blur
+            self._mac_glass = bool(native) and self.testAttribute(Qt.WA_TranslucentBackground)
+            self._set_glass_qss(self._glass_qss(lk, native, dark, painted=self._mac_glass))
             return
-        self._win_glass = False
+        self._win_glass = self._mac_glass = False
         self._backdrop.apply(False, 0, True)
 
         if theme == "dark":

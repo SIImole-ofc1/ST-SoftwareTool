@@ -120,9 +120,12 @@ class _Cover(QWidget):
         backdrop = getattr(win, 'paint_glass_backdrop', None)
         if win.testAttribute(Qt.WA_TranslucentBackground):
             # macOS Glass: the window is see-through, the desktop's blur shows behind the pages
+            # — under the window's tint, painted again here (or the pages would flash untinted)
             p.setCompositionMode(QPainter.CompositionMode_Source)
             p.fillRect(self.rect(), Qt.transparent)
             p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            if backdrop is not None:
+                backdrop(p, self)
         elif backdrop is None or not backdrop(p, self):
             # (Windows Glass: the window's own frosted backdrop is painted under the pages — a
             # plain fill would be the Glass theme's transparent colour, which shows as black)

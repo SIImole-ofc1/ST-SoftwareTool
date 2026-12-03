@@ -360,14 +360,16 @@ def _gloss_gradient(base_rgba: tuple, g: float, light: str, strength: float = 1.
             f"stop:0.5 {low}, stop:1 {bot})")
 
 
-def window_tint(gloss: int, blur: int, dark: bool | None = None, lk: dict | None = None) -> tuple:
-    """(top, bottom) QColors of the window's tint over a frosted backdrop (Windows paints it
-    itself, under a transparent window background). lk: the Glass Look (Tint, glass colour)."""
+def window_tint(gloss: int, blur: int, dark: bool | None = None, lk: dict | None = None,
+                radius_control: bool = True) -> tuple:
+    """(top, bottom) QColors of the window's tint over the frosted backdrop — painted by the
+    window itself (MainWindow.paint_glass_backdrop). lk: the Glass Look (Tint, glass colour).
+    radius_control: False where the Blur slider can't set macOS's real blur (milkier tint)."""
     from PySide6.QtGui import QColor
     dark = is_dark() if dark is None else dark
     p = palette(dark, system_accent(dark), (lk or {}).get('tint_color', ''))
     g = max(0, min(100, gloss)) / 100.0
-    a = round(255 * (tint_alpha(lk) if lk else window_tint_alpha(blur, True)))
+    a = round(255 * (look_tint(lk, True, radius_control) if lk else window_tint_alpha(blur, True)))
     top, bot = QColor(_mix(p["base"], p["base_hi"], 0.4 + 0.6 * g)), QColor(p["base"])
     top.setAlpha(a)
     bot.setAlpha(a)

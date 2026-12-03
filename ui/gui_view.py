@@ -1684,6 +1684,12 @@ class GUIView(QWidget):
             return t
         self._glass_timer = _timer(self.glass_changed)
         self._widget_glass_timer = _timer(self.widget_glass_changed)
+        # Saved shortly after any change — dragging, clicking the track, the keyboard or the
+        # scroll wheel (only a drag ends with "released")
+        self._look_save_timer = QTimer(self)
+        self._look_save_timer.setSingleShot(True)
+        self._look_save_timer.setInterval(700)
+        self._look_save_timer.timeout.connect(self._save_settings_quietly)
 
         row = [0]
 
@@ -1724,6 +1730,7 @@ class GUIView(QWidget):
                 label.setText(f"{v}%")
                 self.manager.settings[k] = v
                 timer.start()
+                self._look_save_timer.start()
 
             slider.valueChanged.connect(_changed)
             slider.sliderReleased.connect(self._save_settings_quietly)
@@ -1881,6 +1888,8 @@ class GUIView(QWidget):
             self._glass_timer.start()          # (another theme's look shows when it is chosen)
         if save:
             self._save_settings_quietly()
+        else:
+            self._look_save_timer.start()
 
     def sync_theme_choice(self, theme: str):
         """Check the Settings radio for a theme chosen elsewhere (menu, terminal), so
