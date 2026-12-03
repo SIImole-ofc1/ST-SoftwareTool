@@ -45,9 +45,10 @@ def is_glass(theme) -> bool:
 
 # Settings › Appearance › Glass Look, per theme (saved as "<theme>_<name>", e.g. glass_blur,
 # liquid_saturation). Colours: '' = automatic (the system accent / the light or dark glass).
+# (Glass on Windows: a milkier tint over the frosted wallpaper — the look it has always had there)
 LOOK_DEFAULTS = {
-    THEME_KEY:  {'gloss': 60, 'blur': 70, 'tint': 40, 'saturation': 100, 'round': 35,
-                 'strength': 50, 'accent': '', 'tint_color': ''},
+    THEME_KEY:  {'gloss': 60, 'blur': 70, 'tint': 61 if sys.platform == 'win32' else 40,
+                 'saturation': 100, 'round': 35, 'strength': 50, 'accent': '', 'tint_color': ''},
     LIQUID_KEY: {'gloss': 80, 'blur': 55, 'tint': 30, 'saturation': 140, 'round': 100,
                  'strength': 70, 'accent': '', 'tint_color': ''},
 }
