@@ -216,7 +216,8 @@ void main() {
         antialias: false,
         depth: false,
         stencil: false,
-        powerPreference: 'high-performance'
+        // a soft background: never wake a laptop's second (power-hungry) GPU for it
+        powerPreference: 'low-power'
     });
     if (!gl) { fallback(); return; }
 

@@ -104,23 +104,43 @@
         // Fade the blur out as the scroll container reaches this edge.
         const element = target === 'page' ? null : root.parentElement;
         const start = edge === 'top' || edge === 'left';
-        const update = () => {
+        // Sizes are measured only when something resizes; a scroll just reads the offset, at most
+        // once a frame, and touches the style only when the value really changes (it is 1 for
+        // nearly the whole page), so scrolling never forces a layout or restyles the blur layers.
+        let limit = 0;
+        let reach = 1;
+        let shown = '';
+        let frame = 0;
+        const measure = () => {
             const page = document.documentElement;
-            const offset = element
-                ? (vertical ? element.scrollTop : element.scrollLeft)
-                : (vertical ? window.scrollY : window.scrollX);
-            const limit = element
+            limit = element
                 ? (vertical ? element.scrollHeight - element.clientHeight : element.scrollWidth - element.clientWidth)
                 : (vertical ? page.scrollHeight - window.innerHeight : page.scrollWidth - window.innerWidth);
             const box = root.getBoundingClientRect();
-            const reach = Math.max(vertical ? box.height : box.width, 1);
-            const room = start ? offset : limit - offset;
-            root.style.setProperty('--gradual-blur-reveal', clamp01(room / reach).toFixed(3));
+            reach = Math.max(vertical ? box.height : box.width, 1);
         };
-        (element || window).addEventListener('scroll', update, { passive: true });
-        window.addEventListener('resize', update);
-        if (typeof ResizeObserver !== 'undefined') new ResizeObserver(update).observe(element || document.body);
-        update();
+        const apply = () => {
+            frame = 0;
+            const offset = element
+                ? (vertical ? element.scrollTop : element.scrollLeft)
+                : (vertical ? window.scrollY : window.scrollX);
+            const room = start ? offset : limit - offset;
+            const value = clamp01(room / reach).toFixed(3);
+            if (value === shown) return;
+            shown = value;
+            root.style.setProperty('--gradual-blur-reveal', value);
+        };
+        const onScroll = () => {
+            if (!frame) frame = requestAnimationFrame(apply);
+        };
+        const onResize = () => {
+            measure();
+            apply();
+        };
+        (element || window).addEventListener('scroll', onScroll, { passive: true });
+        window.addEventListener('resize', onResize);
+        if (typeof ResizeObserver !== 'undefined') new ResizeObserver(onResize).observe(element || document.body);
+        onResize();
     }
 
     document.querySelectorAll('.gradual-blur').forEach(setup);

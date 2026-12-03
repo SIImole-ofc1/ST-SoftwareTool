@@ -9,3 +9,12 @@
   Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; script-src-attr 'none'; connect-src 'self' https://api.github.com; manifest-src 'self'; upgrade-insecure-requests
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   ! Access-Control-Allow-Origin
+
+# Pictures rarely change: keep them a day, and serve the cached copy while refreshing for a week.
+# (A changed picture should get a new file name.) Pages, scripts, styles and download/latest.json
+# keep the default (always checked), so a deploy and the app's update check are seen at once.
+/img/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/assets/technology-logos/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800

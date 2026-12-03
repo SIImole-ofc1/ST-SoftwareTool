@@ -36,7 +36,8 @@
             item.title = name;
             const icon = document.createElement('img');
             icon.className = 'technology-mark';
-            icon.src = `assets/technology-logos/${logo}.svg`;
+            // Linux's detailed SVG is ~190 KB, so it ships as a small PNG instead
+            icon.src = logo === 'linux' ? 'img/linux.png' : `assets/technology-logos/${logo}.svg`;
             icon.alt = '';
             icon.setAttribute('aria-hidden', 'true');
             icon.width = 32;
