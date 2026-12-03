@@ -29,8 +29,9 @@ from PySide6.QtWidgets import QApplication, QTabWidget, QWidget
 from ui import scroll_fx
 
 ENABLED = True
-LIQUID = False          # Liquid Glass theme: the pill is a magnifying glass lens
-LENS_ZOOM = 1.14
+LIQUID = False          # Liquid Glass theme: the pill is a magnifying glass bubble (lens)
+LENS_ZOOM = 1.15        # how much it magnifies the tab name at most (Settings › Glass Look)
+LENS_BUBBLE = 0.5       # how roomy the bubble is around the name, 0–1 (Settings › Glass Look)
 BOUNCE = 0.47
 STRETCH = 0.5
 PAGE_MS = 300
@@ -48,11 +49,12 @@ def set_enabled(on: bool) -> None:
         fx.glide.update()
 
 
-def set_liquid(on: bool) -> None:
-    global LIQUID
-    if LIQUID == bool(on):
+def set_liquid(on: bool, bubble: float = 0.5, zoom: float = 1.15) -> None:
+    global LIQUID, LENS_BUBBLE, LENS_ZOOM
+    new = (bool(on), round(bubble, 3), round(zoom, 3))
+    if (LIQUID, LENS_BUBBLE, LENS_ZOOM) == new:
         return
-    LIQUID = bool(on)
+    LIQUID, LENS_BUBBLE, LENS_ZOOM = new
     for fx in list(_ALL):
         if fx.alive():
             fx.lens_img = None
@@ -345,6 +347,15 @@ class _TabFx(QObject):
         self._drawn = now
         self.glide.update(area if not area.isNull() else self.glide.rect())
 
+    def _name_width(self, index: int) -> float:
+        """Width of a tab's name (and icon) as the tab row draws it."""
+        if index < 0 or index >= self.bar.count():
+            return 0.0
+        w = float(self.bar.fontMetrics().horizontalAdvance(self.bar.tabText(index).replace('&&', '&')))
+        if not self.bar.tabIcon(index).isNull():
+            w += self.bar.iconSize().width() + 4
+        return w
+
     def _render_bar(self) -> None:
         """Liquid Glass: a picture of the tab row (without the lens) for the lens to magnify.
         Only from the frame timer, never while an event is being handled: picturing a row can
@@ -367,7 +378,7 @@ class _TabFx(QObject):
             self._picturing = False
 
     def _paint_lens(self, p: QPainter, rect: QRectF, alpha: float, accent: QColor,
-                    dark: bool) -> None:
+                    dark: bool, zoom: float = LENS_ZOOM) -> None:
         """A drop of glass: soft shadow, a clear body that magnifies the names under it, a
         sheen on top, light caught at the bottom and a bright rim."""
         r = rect.height() / 2
@@ -401,7 +412,7 @@ class _TabFx(QObject):
             p.setOpacity(alpha)
             c = rect.center()
             p.translate(c)
-            p.scale(LENS_ZOOM, LENS_ZOOM)
+            p.scale(zoom, zoom)
             p.translate(-c)
             p.drawPixmap(QPointF(0, 0), self.lens_img)
             p.restore()
@@ -443,10 +454,16 @@ class _TabFx(QObject):
             squash = 1 - _clamp((width / max(target.width(), 1) - 1) * 0.3, 0, 0.14)
             cx = (s['x0'] + s['x1']) / 2
             cy = target.center().y()
-            w = width * scale - 2
-            h = (target.height() - 4) * scale * squash
+            h = (target.height() - 4) * (0.80 + 0.20 * LENS_BUBBLE) * scale * squash
+            # The name must fit inside the bubble: never narrower than the name with some
+            # room, and the name is magnified only as far as it still fits (tight tabs: not)
+            name = self._name_width(self._glide_index())
+            pad = max(5.0, h * (0.22 + 0.16 * LENS_BUBBLE))
+            w = max(width * scale - 2, name + 2 * pad)
+            zoom = max(1.0, min(LENS_ZOOM, (w - 2 * pad) / max(1.0, name)))
             dark = widget.palette().windowText().color().lightness() > 128
-            self._paint_lens(p, QRectF(cx - w / 2, cy - h / 2, w, h), s['alpha'], accent, dark)
+            self._paint_lens(p, QRectF(cx - w / 2, cy - h / 2, w, h), s['alpha'], accent, dark,
+                             zoom)
             return
         if s['alpha'] > 0.01 and target is not None:
             width = max(0.0, s['x1'] - s['x0'])

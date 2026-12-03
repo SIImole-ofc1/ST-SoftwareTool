@@ -49,7 +49,7 @@ def _lbl(text: str, color: str = '') -> QLabel:
 def _btn(text: str, slot=None, width: int = 0) -> QPushButton:
     b = QPushButton(text)
     if width:
-        b.setFixedWidth(width)
+        b.setMinimumWidth(width)          # (grows with the theme's padding: never cut off)
     if slot:
         b.clicked.connect(slot)
     return b

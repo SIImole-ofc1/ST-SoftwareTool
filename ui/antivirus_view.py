@@ -347,7 +347,7 @@ class AntivirusView(QWidget):
                                     'locations scans ignore')
         self._btn_stop.setEnabled(False)
         for b in (self._btn_quick, self._btn_full, self._btn_stop, self._btn_manage):
-            b.setFixedWidth(130)
+            b.setMinimumWidth(130)
             btn_col.addWidget(b)
         self._btn_quick.clicked.connect(lambda: self._start_scan('quick'))
         self._btn_full.clicked.connect(lambda: self._start_scan('full'))
@@ -450,7 +450,8 @@ class AntivirusView(QWidget):
             'QPushButton { background-color: #8b0000; color: #ffffff; font-weight: bold; padding: 6px; }'
             'QPushButton:hover { background-color: #cc0000; }'
             'QPushButton:disabled { background-color: #333333; color: #666666; }')
-        self._btn_block.setStyleSheet(self._red_style)
+        self._theme = self._settings.get('theme', '')
+        self._style_block(True)
         self._btn_block.clicked.connect(self._on_primary)
         al.addWidget(self._btn_block)
 
@@ -800,7 +801,7 @@ class AntivirusView(QWidget):
         busy = self._busy
         blockable = [x for x in sel if x.blockable]
         restorable = len(sel) == 1 and sel[0].blocked and bool(sel[0].quarantine_name)
-        self._btn_block.setStyleSheet('' if restorable else self._red_style)
+        self._style_block(not restorable)
         if restorable:
             self._btn_block.setText('Restore File')
             self._btn_block.setEnabled(not busy)
@@ -1015,6 +1016,25 @@ class AntivirusView(QWidget):
         _ManageDialog(self).exec()
 
     # ── cleanup ───────────────────────────────────────────────────────────────
+
+    def set_theme(self, theme: str) -> None:
+        self._theme = theme or ''
+        self._style_block(getattr(self, '_block_red', True))
+
+    def _style_block(self, red: bool) -> None:
+        """The Quarantine button is red (Restore File is not); in the glass themes it is their
+        red glass pill (ui/glass.py button_rules), elsewhere plain red."""
+        from ui import glass
+        self._block_red = red
+        b = self._btn_block
+        if glass.is_glass(getattr(self, '_theme', '')):
+            b.setStyleSheet('')
+            b.setObjectName('dangerButton' if red else '')
+            b.style().unpolish(b)
+            b.style().polish(b)
+        else:
+            b.setObjectName('')
+            b.setStyleSheet(self._red_style if red else '')
 
     def cleanup(self) -> None:
         self._stats_timer.stop()

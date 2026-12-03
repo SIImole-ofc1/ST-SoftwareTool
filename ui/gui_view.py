@@ -207,7 +207,7 @@ class AddAppDialog(QDialog):
         self.desc_edit = QLineEdit()
 
         browse = QPushButton("Browse…")
-        browse.setFixedWidth(80)
+        browse.setMinimumWidth(80)
         browse.clicked.connect(self._browse)
 
         path_row = QHBoxLayout()
@@ -339,6 +339,9 @@ class GUIView(QWidget):
         _saved_theme = self.manager.settings.get("theme", "win95")
         if self._dev_settings is not None:
             self._dev_settings.set_theme(_saved_theme)
+        for view in (self._vpn_view, self._antivirus_view):     # their coloured buttons
+            if view is not None:
+                view.set_theme(_saved_theme)
 
         if self._perf.available:
             self._cpu_info = self._perf.cpu_info()
@@ -417,26 +420,50 @@ class GUIView(QWidget):
 
     # only the padding: a font set here would be drawn at a different size than Qt measures
     # the tab with, and the name would be cut off after all
-    _COMPACT_TABS = "QTabBar::tab { padding-left: 5px; padding-right: 5px; margin-right: 0px; }"
-
     def _fit_tabs(self) -> None:
-        """When the tab names don't fit the window, the tabs get less padding, so the full names
-        still fit (only when even that is too wide are they shortened with "…"); with room
-        again, the normal look comes back."""
+        """When the tab names don't fit the window, the tabs get just as much less padding as
+        needed (the same on every tab), so the full names still fit — and Liquid Glass's
+        bubble keeps what room there is (only when even the least padding is too wide are
+        names shortened with "…"); with room again, the normal look comes back."""
         bar = self.tabs.tabBar()
         room = self.tabs.width() - 6
         if room <= 0:
             return
         if not self._tabs_compact:
             natural = bar.sizeHint().width()
-            if natural > room:
-                self._tabs_natural = natural
-                self._tabs_compact = True
-                bar.setStyleSheet(self._COMPACT_TABS)
+            if natural <= room:
+                return
+            self._tabs_natural = natural
+            self._tabs_compact = True
         elif room >= self._tabs_natural:
             self._tabs_compact = False
             bar.setStyleSheet("")
             self._fit_tabs()                          # the theme may have changed meanwhile
+            return
+        fm = bar.fontMetrics()
+        n = max(1, bar.count())
+        names = sum(fm.horizontalAdvance(bar.tabText(i))
+                    + (bar.iconSize().width() + 4 if not bar.tabIcon(i).isNull() else 0)
+                    for i in range(bar.count()))
+        pad = max(3, min(14, (room - names - 4 * n - 4) // (2 * n)))
+        for _ in range(8):                            # the theme's own extras: check, shrink
+            qss = (f"QTabBar::tab {{ padding-left: {pad}px; padding-right: {pad}px; "
+                   f"margin-right: 0px; }}")
+            if bar.styleSheet() != qss:
+                bar.setStyleSheet(qss)
+            if bar.sizeHint().width() <= room or pad <= 3:
+                break
+            pad -= 1
+
+    def refit_tabs(self) -> None:
+        """The theme (or the Liquid Glass bubble size) changed the tabs' padding: measure the
+        tab row again and make it compact only if it no longer fits."""
+        if not hasattr(self, '_tabs_compact'):
+            return
+        if self._tabs_compact:
+            self._tabs_compact = False
+            self.tabs.tabBar().setStyleSheet("")
+        self._fit_tabs()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -815,6 +842,9 @@ class GUIView(QWidget):
                 g.set_theme(theme)
         if self._dev_settings is not None:
             self._dev_settings.set_theme(theme)
+        for view in (getattr(self, '_vpn_view', None), getattr(self, '_antivirus_view', None)):
+            if view is not None:
+                view.set_theme(theme)
 
     @staticmethod
     def _fmt_mb(mb: float) -> str:
@@ -1005,7 +1035,7 @@ class GUIView(QWidget):
         self._task_sort_combo.currentIndexChanged.connect(self._apply_task_sort)
         top.addWidget(self._task_sort_combo)
         self._task_refresh_btn = QPushButton("Refresh")
-        self._task_refresh_btn.setFixedWidth(72)
+        self._task_refresh_btn.setMinimumWidth(72)    # (grows to fit the theme: never cut off)
         self._task_refresh_btn.clicked.connect(self._force_refresh_tasks)
         top.addWidget(self._task_refresh_btn)
         layout.addLayout(top)
@@ -1659,6 +1689,10 @@ class GUIView(QWidget):
          "How round buttons, fields and panels are"),
         ('strength', "Liquid strength", "Subtle", "Thick glass",
          "How thick the liquid glass looks: brighter rims, more light and depth"),
+        ('bubble', "Bubble size", "Snug", "Roomy",
+         "How big the glass bubble on the current tab is (the tabs make room for it)"),
+        ('zoom', "Bubble zoom", "None", "Big",
+         "How much the bubble magnifies the tab name under it (always within the bubble)"),
     )
     GLASS_LOOK_NAMES = {glass.THEME_KEY: "Glass", glass.LIQUID_KEY: "Liquid Glass"}
 
@@ -1859,12 +1893,13 @@ class GUIView(QWidget):
             btn.set_value(lk.get(name, ''))
         liquid = self._look_theme == glass.LIQUID_KEY
         for name, (slider, pct, widgets) in self._look_sliders.items():
+            value = lk.get(name, 50)
             slider.blockSignals(True)
-            slider.setValue(lk[name])
+            slider.setValue(value)
             slider.blockSignals(False)
-            pct.setText(f"{lk[name]}%")
+            pct.setText(f"{value}%")
             for w in widgets:
-                w.setVisible(liquid or name != 'strength')     # liquid strength: Liquid only
+                w.setVisible(liquid or name not in glass.LIQUID_ONLY)   # Liquid Glass only
         self._update_look_hint()
 
     def _update_look_hint(self) -> None:

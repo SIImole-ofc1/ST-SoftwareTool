@@ -849,7 +849,10 @@ class MainWindow(QMainWindow):
     def _apply_theme(self):
         theme = self.manager.settings.get("theme", "win95")
         from . import nav_fx
-        nav_fx.set_liquid(theme == glass.LIQUID_KEY)   # the tab row's lens (Liquid Glass)
+        # the tab row's glass bubble (Liquid Glass), with its size and zoom from Glass Look
+        bubble, zoom = glass.lens_params(glass.look(self.manager.settings, glass.LIQUID_KEY))
+        nav_fx.set_liquid(theme == glass.LIQUID_KEY, bubble, zoom)
+        QTimer.singleShot(0, self.gui.refit_tabs)       # tab padding may have changed
 
         if glass.is_glass(theme):
             lk = glass.look(self.manager.settings, theme)
@@ -1626,7 +1629,7 @@ class MainWindow(QMainWindow):
         root.addWidget(full_lbl)
 
         toggle_btn = QPushButton("See full description")
-        toggle_btn.setFixedWidth(160)
+        toggle_btn.setMinimumWidth(160)
 
         def _toggle():
             vis = not full_lbl.isVisible()

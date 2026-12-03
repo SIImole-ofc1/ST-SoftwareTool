@@ -48,10 +48,41 @@ def is_glass(theme) -> bool:
 # (Glass on Windows: a milkier tint over the frosted wallpaper — the look it has always had there)
 LOOK_DEFAULTS = {
     THEME_KEY:  {'gloss': 60, 'blur': 70, 'tint': 61 if sys.platform == 'win32' else 40,
-                 'saturation': 100, 'round': 35, 'strength': 50, 'accent': '', 'tint_color': ''},
+                 'saturation': 100, 'round': 35, 'strength': 50, 'bubble': 50, 'zoom': 50,
+                 'accent': '', 'tint_color': ''},
     LIQUID_KEY: {'gloss': 80, 'blur': 55, 'tint': 30, 'saturation': 140, 'round': 100,
-                 'strength': 70, 'accent': '', 'tint_color': ''},
+                 'strength': 70, 'bubble': 50, 'zoom': 50, 'accent': '', 'tint_color': ''},
 }
+LIQUID_ONLY = ('strength', 'bubble', 'zoom')   # Glass Look controls of Liquid Glass only
+
+
+def lens_params(lk: dict) -> tuple:
+    """(bubble 0–1, zoom) of Liquid Glass's tab bubble: how roomy it is around the tab name
+    and how much it magnifies the name (1.0 = not at all … 1.3)."""
+    return lk.get('bubble', 50) / 100.0, 1.0 + 0.30 * lk.get('zoom', 50) / 100.0
+
+
+def button_rules(dark: bool, rim_w: int = 1) -> str:
+    """Stylesheet rules shared by the glass themes: green and red glass for buttons that start
+    or stop something (#goButton, #dangerButton: VPN Connect / Disconnect, Quarantine), and
+    small buttons that only hold a symbol (property compact=true: ↑ ↓ ▶)."""
+    def glassy(c: str, a: float) -> str:
+        return (f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {_rgba(_mix(c, '#ffffff', 0.35), a)}, "
+                f"stop:0.47 {_rgba(c, a * 0.92)}, stop:0.53 {_rgba(_mix(c, '#000000', 0.08), a * 0.88)}, "
+                f"stop:1 {_rgba(_mix(c, '#ffffff', 0.15), a)})")
+    out = []
+    for name, c in (('goButton', '#2fbf55' if dark else '#28a745'),
+                    ('dangerButton', '#e5484d' if dark else '#d93036')):
+        out.append(
+            f"QPushButton#{name} {{ background: {glassy(c, 0.92)}; color: #ffffff; font-weight: 600; "
+            f"border: {rim_w}px solid {_rgba(_mix(c, '#000000', 0.15), 0.8)}; "
+            f"border-top-color: {_rgba(_mix(c, '#ffffff', 0.6), 0.95)}; }}\n"
+            f"QPushButton#{name}:hover {{ background: {glassy(_mix(c, '#ffffff', 0.10), 0.96)}; }}\n"
+            f"QPushButton#{name}:disabled {{ background: {_rgba(c, 0.30)}; color: {_rgba('#ffffff', 0.55)}; }}")
+    out.append('QPushButton[compact="true"] { padding: 3px 4px; min-width: 0px; }')
+    return '\n'.join(out)
+
+
 _LOOK_RANGE = {'saturation': 200}         # everything else is 0–100
 
 
@@ -89,7 +120,9 @@ def on_color(color: str) -> str:
     from PySide6.QtGui import QColor
     c = QColor(color)
     lum = 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF()
-    return '#1d1d1f' if lum > 0.62 else '#ffffff'
+    # white on almost every colour (also pale accents like lavender or orange, as macOS does);
+    # dark text only on very light ones (yellow, light green, white)
+    return '#1d1d1f' if lum > 0.75 else '#ffffff'
 
 
 def tint_alpha(lk: dict) -> float:
@@ -478,7 +511,7 @@ def build_qss(gloss: int, blur: int, native: bool, dark: bool | None = None,
         QLineEdit::placeholder-text {{ color: {text3}; }}
 
         QPushButton           {{ background: {btn}; color: {text}; border: 1px solid {edge};
-                                 border-top-color: {edge_top}; border-radius: {r_ctl}px; padding: 5px 14px; }}
+                                 border-top-color: {edge_top}; border-radius: {r_ctl}px; padding: 5px 12px; }}
         QPushButton:hover     {{ background: {btn_hover}; }}
         QPushButton:pressed   {{ background: {btn_press}; }}
         QPushButton:checked   {{ background: {accent_btn}; color: {on_a}; }}
@@ -536,6 +569,7 @@ def build_qss(gloss: int, blur: int, native: bool, dark: bool | None = None,
         QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
         QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
         QDialogButtonBox QPushButton {{ min-width: 70px; }}
+        {button_rules(dark)}
     """
 
 

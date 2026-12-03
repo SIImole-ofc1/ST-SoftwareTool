@@ -77,6 +77,7 @@ class VpnView(QWidget):
         self._was_connected = False
         self._net_ok_shown = True          # False while Tor has lost the network (see _check_network)
         self._last_circuit_refresh = 0.0
+        self._theme = ''                   # the app's theme (set_theme): glass themes style Connect
 
         self._build_ui()
 
@@ -259,9 +260,9 @@ class VpnView(QWidget):
         _note.setStyleSheet('font-size: 8px; color: #888;')
         ip_l.addWidget(_note)
         refresh_btn = QPushButton('Refresh')
-        refresh_btn.setFixedWidth(80)
+        refresh_btn.setMinimumWidth(80)          # (grows with the theme's padding: never cut off)
         refresh_btn.clicked.connect(self._fetch_ip)
-        ip_l.addWidget(refresh_btn)
+        ip_l.addWidget(refresh_btn, 0, Qt.AlignLeft)
         panels.addWidget(ip_box, 3)
 
         # Tor circuit
@@ -724,7 +725,21 @@ class VpnView(QWidget):
 
     # ── style helpers ─────────────────────────────────────────────────────────
 
+    def set_theme(self, theme: str) -> None:
+        self._theme = theme or ''
+        self._style_connect(self._mgr.is_connected())
+
     def _style_connect(self, connected: bool):
+        from ui import glass
+        btn = self._connect_btn
+        if glass.is_glass(self._theme):
+            # the glass themes' own green / red glass pills (ui/glass.py button_rules)
+            btn.setStyleSheet('')
+            btn.setObjectName('dangerButton' if connected else 'goButton')
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+            return
+        btn.setObjectName('')
         if connected:
             self._connect_btn.setStyleSheet(
                 'QPushButton{background:#5c1a1a;color:#fff;border:2px solid #cc3333;'

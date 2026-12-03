@@ -174,7 +174,7 @@ class StartupView(QWidget):
         top.addWidget(self._type_combo)
 
         self._scan_btn = QPushButton('Scan System')
-        self._scan_btn.setFixedWidth(100)
+        self._scan_btn.setMinimumWidth(100)
         self._scan_btn.clicked.connect(self.scan)
         top.addWidget(self._scan_btn)
 

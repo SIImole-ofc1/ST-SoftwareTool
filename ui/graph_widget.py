@@ -247,7 +247,7 @@ class GraphDetailDialog(QDialog):
             stats_row.addWidget(lbl)
         stats_row.addStretch()
         close_btn = QPushButton("Close")
-        close_btn.setFixedWidth(80)
+        close_btn.setMinimumWidth(80)
         close_btn.clicked.connect(self.close)
         stats_row.addWidget(close_btn)
         layout.addLayout(stats_row)

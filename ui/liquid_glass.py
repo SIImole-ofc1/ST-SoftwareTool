@@ -126,6 +126,9 @@ def build_qss(lk: dict, native: bool, dark: bool | None = None, painted_backdrop
     r_box = round(10 + 16 * rd)                           # cards
     r_tab = round(4 + 9 * rd)
     rim_w = 1                     # (2 px rims of several colours get dotted round corners in Qt)
+    bubble, _zoom = glass.lens_params(lk)
+    # the tabs make room for the glass bubble (ui/nav_fx.py) around their names
+    tab_pad_v, tab_pad_h = 5 + round(3 * bubble), 10 + round(12 * bubble)
     W, K = '#ffffff', '#000000'
 
     # the window's tint over the frosted desktop
@@ -212,7 +215,7 @@ def build_qss(lk: dict, native: bool, dark: bool | None = None, painted_backdrop
                                  border-radius: {r_box}px; top: -1px; }}
         QTabWidget::tab-bar   {{ left: 10px; }}
         QTabBar               {{ background: transparent; }}
-        QTabBar::tab          {{ background: transparent; color: {text2}; padding: 6px 15px; margin: 5px 2px 6px 2px;
+        QTabBar::tab          {{ background: transparent; color: {text2}; padding: {tab_pad_v}px {tab_pad_h}px; margin: 5px 2px 6px 2px;
                                  border: 1px solid transparent; border-radius: {r_tab}px; }}
         QTabBar::tab:hover    {{ color: {text}; }}
         QTabBar::tab:selected {{ color: {text}; }}
@@ -240,12 +243,12 @@ def build_qss(lk: dict, native: bool, dark: bool | None = None, painted_backdrop
         QTextEdit, QPlainTextEdit {{ background: {field}; color: {text}; border: 1px solid; {inset_rim};
                                  border-radius: {max(8, r_box // 2)}px; selection-background-color: {A}; }}
         QLineEdit             {{ background: {field}; color: {text}; border: 1px solid; {inset_rim};
-                                 border-radius: {r_ctl}px; padding: 6px 12px; selection-background-color: {A}; }}
-        QLineEdit:focus       {{ border: 2px solid {_rgba(A, 0.75)}; padding: 5px 11px; }}
+                                 border-radius: {r_ctl}px; padding: 5px 10px; selection-background-color: {A}; }}
+        QLineEdit:focus       {{ border: 2px solid {_rgba(A, 0.75)}; padding: 4px 9px; }}
         QLineEdit::placeholder-text {{ color: {text3}; }}
 
         QPushButton           {{ background: {btn}; color: {text}; border: {rim_w}px solid; {rim};
-                                 border-radius: {r_ctl}px; padding: 6px 18px; }}
+                                 border-radius: {r_ctl}px; padding: 5px 12px; }}
         QPushButton:hover     {{ background: {btn_hover}; }}
         QPushButton:pressed   {{ background: {btn_press}; }}
         QPushButton:checked   {{ background: {accent_btn}; color: {on_a}; {accent_rim}; }}
@@ -255,7 +258,7 @@ def build_qss(lk: dict, native: bool, dark: bool | None = None, painted_backdrop
         QPushButton#primaryButton:hover {{ background: {accent_hov}; }}
 
         QComboBox             {{ background: {btn}; color: {text}; border: {rim_w}px solid; {rim};
-                                 border-radius: {r_ctl}px; padding: 5px 14px; }}
+                                 border-radius: {r_ctl}px; padding: 4px 10px; }}
         QComboBox::drop-down  {{ border: none; width: 22px; }}
         QComboBox QAbstractItemView {{ background: {solid}; color: {text}; border: 1px solid {edge};
                                  selection-background-color: {A}; selection-color: {on_a}; }}
@@ -305,4 +308,5 @@ def build_qss(lk: dict, native: bool, dark: bool | None = None, painted_backdrop
         QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
         QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
         QDialogButtonBox QPushButton {{ min-width: 76px; }}
+        {glass.button_rules(dark, rim_w)}
     """
