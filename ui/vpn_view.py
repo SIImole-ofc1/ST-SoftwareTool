@@ -25,14 +25,14 @@ class _ConnectWorker(QThread):
     progress = Signal(int, str)    # pct, message
     finished = Signal(bool, str)   # ok, error_msg
 
-    def __init__(self, mgr: TorVpnManager, parent=None):
+    def __init__(self, mgr: TorVpnManager, parent=None, resume: bool = False):
         super().__init__(parent)
         self._mgr = mgr
+        self._resume = resume          # the network settings already point at Tor
 
     def run(self):
-        ok, err = self._mgr.connect(
-            progress_cb=lambda pct, msg: self.progress.emit(pct, msg)
-        )
+        start = self._mgr.resume if self._resume else self._mgr.connect
+        ok, err = start(progress_cb=lambda pct, msg: self.progress.emit(pct, msg))
         self.finished.emit(ok, err)
 
 
@@ -86,6 +86,8 @@ class VpnView(QWidget):
 
         # Fetch real IP on load
         self._fetch_ip()
+        # Still set to ST-VPN from last time? (see _check_left_on)
+        QTimer.singleShot(1500, self._check_left_on)
 
     # ── UI construction ───────────────────────────────────────────────────────
 
@@ -349,7 +351,20 @@ class VpnView(QWidget):
         else:
             self._do_connect()
 
-    def _do_connect(self):
+    def _check_left_on(self):
+        """The network settings still send traffic to ST-VPN from last time (the app quit or
+        crashed while connected, or the computer restarted), so websites can't load until Tor
+        runs again: start it — no password needed, the settings already point at it."""
+        if self._mgr.is_connected() or self.is_busy() or not self._mgr.is_tor_available():
+            return
+        call_async(self, self._mgr.proxy_left_on, self._on_left_on)
+
+    def _on_left_on(self, left_on):
+        if left_on is True and not self._mgr.is_connected() and not self.is_busy():
+            self._status_lbl.setText('● RECONNECTING  —  ST-VPN was still on')
+            self._do_connect(resume=True)
+
+    def _do_connect(self, resume: bool = False):
         # Remove any active kill switch block so Tor can connect (macOS: connecting points
         # the proxy at the new Tor anyway, no extra password prompt)
         if self._mgr.is_ks_active() and not IS_MAC:
@@ -377,7 +392,7 @@ class VpnView(QWidget):
         self._status_lbl.setText('● CONNECTING…')
         self._status_lbl.setStyleSheet('color: #ffaa00;')
 
-        self._worker = _ConnectWorker(self._mgr, self)
+        self._worker = _ConnectWorker(self._mgr, self, resume=resume)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished.connect(self._on_connect_done)
         self._worker.start()
@@ -744,7 +759,7 @@ class VpnView(QWidget):
 
     def request_auto_connect(self) -> None:
         """Called by main window when auto_vpn_startup setting is on."""
-        if self._mgr.is_tor_available() and not self._mgr.is_connected():
+        if self._mgr.is_tor_available() and not self._mgr.is_connected() and not self.is_busy():
             self._do_connect()
 
     # ── cleanup ───────────────────────────────────────────────────────────────

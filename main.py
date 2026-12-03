@@ -306,6 +306,25 @@ def _smoke_test(app, window, seconds: float) -> None:
             print(f"SMOKE tor={tor!r} version={version!r}", flush=True)
             if not tor or not version.startswith('Tor version'):
                 errors.append(f"VPN: Tor not found or not runnable ({tor}, {version})")
+            elif not window.gui._vpn_view.is_connected():
+                # Start Tor the way ST-VPN does, without touching the network settings (resume),
+                # and load a page through it. Only Tor not starting is an error here: reaching
+                # the Tor network can fail on a busy test machine.
+                import time
+                mgr = vpn_manager.TorVpnManager()
+                t0 = time.monotonic()
+                ok, err = mgr.resume()
+                ip = mgr.fetch_ips()[0] if ok else ''
+                read = len(mgr._tor_log)
+                print(f"SMOKE vpn tor connected={ok} in {time.monotonic() - t0:.0f}s "
+                      f"tor_ip={ip!r} log_lines_read={read} error={err.splitlines()[0] if err else ''!r}",
+                      flush=True)
+                if mgr._proc is not None:
+                    mgr._stop_process_monitor()
+                    mgr._close_control()
+                    mgr._kill_tor()
+                if not read:
+                    errors.append(f"VPN: Tor did not start ({err[:200]})")
         if os.environ.get("ST_SMOKE_HTTPS"):
             # The real update check, over HTTPS, as the user's app does it
             from core import updater

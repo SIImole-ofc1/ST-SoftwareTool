@@ -7,9 +7,11 @@ Each hop only knows its immediate neighbours — nobody sees the full path.
 """
 from __future__ import annotations
 
+import collections
 import ctypes
 import io
 import os
+import queue
 import re
 import shutil
 import socket
@@ -188,6 +190,10 @@ class TorVpnManager:
         self._monitor_stop    = threading.Event()
         self._net_ok          = True    # see network_ok()
         self._offline_checks  = 0
+        self._ctrl_lock       = threading.Lock()   # the control connection (not the state lock:
+                                                   # a slow answer must not freeze the window)
+        self._tor_log: collections.deque = collections.deque(maxlen=200)   # Tor's last lines
+        self._log_queue: Optional[queue.Queue] = None   # lines for _wait_bootstrap, while it waits
 
     # ── public: tor location ──────────────────────────────────────────────────
 
@@ -269,9 +275,45 @@ class TorVpnManager:
                 progress_cb: Optional[Callable[[int, str], None]] = None,
                 ) -> Tuple[bool, str]:
         """
-        Start Tor, wait for full bootstrap, then configure the Windows system
-        proxy so all traffic from proxy-aware applications goes through Tor.
+        Start Tor, wait for full bootstrap, then configure the system proxy so all traffic
+        from proxy-aware applications goes through Tor.
         """
+        return self._start(progress_cb, set_proxy=True)
+
+    def resume(self,
+               progress_cb: Optional[Callable[[int, str], None]] = None,
+               ) -> Tuple[bool, str]:
+        """The system's network settings still send traffic to ST-VPN (it was connected when
+        ST quit or crashed, or when the computer restarted), but Tor isn't running, so
+        websites don't load: start Tor again. The settings already point at it, so they are
+        not touched (no password on macOS)."""
+        return self._start(progress_cb, set_proxy=False)
+
+    def proxy_left_on(self) -> bool:
+        """True when the system's network settings still send traffic to ST-VPN's ports while
+        it isn't connected here (see resume())."""
+        if self._connected:
+            return False
+        if IS_MAC:
+            for service in mac_network_services():
+                state = mac_proxy_state(service)
+                for kind, port in (('socks', SOCKS_PORT), ('https', HTTP_TUNNEL)):
+                    on, server, at = state.get(kind, (False, '', ''))
+                    if on and server == '127.0.0.1' and at == str(port):
+                        return True
+            return False
+        if IS_WINDOWS and winreg is not None:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PROXY_REG) as key:
+                    enabled = winreg.QueryValueEx(key, 'ProxyEnable')[0]
+                    server = str(winreg.QueryValueEx(key, 'ProxyServer')[0])
+                return bool(enabled) and f'127.0.0.1:{HTTP_TUNNEL}' in server
+            except OSError:
+                return False
+        return False
+
+    def _start(self, progress_cb: Optional[Callable[[int, str], None]],
+               set_proxy: bool) -> Tuple[bool, str]:
         self._ks_force_cleanup()  # remove any stale rule from a previous crash/session
 
         tor = self.find_tor()
@@ -285,6 +327,16 @@ class TorVpnManager:
         if not IS_WINDOWS:
             os.chmod(_DATA_DIR, 0o700)          # Tor refuses a DataDirectory others can read
             _prepare_bundled_tor(tor)
+        # A Tor this app started earlier may still run (the app quit or crashed while
+        # connected) and hold the ports — then a new one could not start
+        self._stop_leftover_tor()
+        busy = [p for p in (SOCKS_PORT, CONTROL_PORT, HTTP_TUNNEL) if _port_in_use(p)]
+        if busy:
+            return False, (
+                f'Port {busy[0]} on this computer is already used by another program, so Tor '
+                'cannot start.\n\n'
+                'Close other programs that run Tor (a Tor service, another Tor-based VPN or '
+                'proxy app), then click Connect again.')
         torrc = self._write_torrc()
 
         if progress_cb:
@@ -302,11 +354,12 @@ class TorVpnManager:
             )
         except OSError as exc:
             return False, f'Could not launch Tor:\n{exc}'
+        self._read_tor_log(self._proc)
 
         ok = self._wait_bootstrap(progress_cb, timeout=120)
         if not ok:
             # Collect any [err] lines from Tor's output for a useful message
-            err_lines = [l for l in getattr(self, '_last_tor_output', [])
+            err_lines = [l for l in list(self._tor_log)
                          if '[err]' in l or '[warn]' in l]
             detail = ''
             if err_lines:
@@ -322,9 +375,9 @@ class TorVpnManager:
             )
 
         self._open_control()
-        if progress_cb and IS_MAC:
+        if progress_cb and IS_MAC and set_proxy:
             progress_cb(100, 'Tor is ready — routing your Mac through it (asks for your password)…')
-        ok, err = self._set_proxy(True)
+        ok, err = self._set_proxy(True) if set_proxy else (True, '')
         if not ok:
             self._close_control()
             self._kill_tor()
@@ -656,52 +709,86 @@ class TorVpnManager:
 
     # ── internal: bootstrap ───────────────────────────────────────────────────
 
+    def _read_tor_log(self, proc: subprocess.Popen) -> None:
+        """Read Tor's log for as long as Tor runs, keeping the last lines. It must never stop
+        being read: once the pipe's buffer is full, Tor blocks on its next log line and stops
+        carrying any traffic — the VPN froze after a while (within minutes on Windows)."""
+        self._tor_log.clear()
+        self._log_queue = queue.Queue()
+
+        def pump():
+            try:
+                for line in proc.stdout:
+                    line = line.strip()
+                    self._tor_log.append(line)
+                    q = self._log_queue
+                    if q is not None:
+                        q.put(line)
+            except (OSError, ValueError):
+                pass
+            q = self._log_queue
+            if q is not None:
+                q.put(None)                         # Tor has exited
+
+        threading.Thread(target=pump, daemon=True, name='tor-log').start()
+
     def _wait_bootstrap(self,
                         progress_cb: Optional[Callable[[int, str], None]],
                         timeout: int = 120) -> bool:
         deadline = time.monotonic() + timeout
         pct_prev = 0
-        self._last_tor_output: list[str] = []
+        lines = self._log_queue
+        try:
+            while lines is not None and time.monotonic() < deadline:
+                try:
+                    line = lines.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                if line is None:                    # Tor exited
+                    return False
 
-        while time.monotonic() < deadline:
-            if self._proc is None:
-                return False
-            # Process died early — capture remaining output for error message
-            if self._proc.poll() is not None:
-                remaining = self._proc.stdout.read()
-                if remaining:
-                    self._last_tor_output.extend(remaining.splitlines())
-                return False
+                # Detect fatal config errors — no point waiting further
+                if '[err]' in line:
+                    if progress_cb:
+                        progress_cb(0, f'Tor error: {line}')
+                    return False
 
-            line = self._proc.stdout.readline()
-            if not line:
-                time.sleep(0.05)
+                m = re.search(r'Bootstrapped (\d+)%.*?:\s*(.*)', line)
+                if m:
+                    pct = int(m.group(1))
+                    msg = m.group(2).strip()
+                    if pct != pct_prev and progress_cb:
+                        progress_cb(pct, f'{pct}%  —  {msg}')
+                    pct_prev = pct
+                    if pct >= 100:
+                        return True
+            return False
+        finally:
+            self._log_queue = None                  # from now on the log is only kept
+
+    def _stop_leftover_tor(self) -> None:
+        """Stop a Tor that this app started earlier and that still runs — recognised by our
+        own torrc on its command line (never anyone else's Tor)."""
+        try:
+            import psutil
+        except ImportError:
+            return
+        mine = os.path.normcase(os.path.abspath(os.path.join(_DATA_DIR, 'torrc')))
+        own = self._proc.pid if self._proc is not None else None
+        for proc in psutil.process_iter(['pid', 'cmdline']):
+            try:
+                cmd = proc.info.get('cmdline') or []
+                if proc.pid == own or len(cmd) < 3:
+                    continue
+                if not any(os.path.normcase(os.path.abspath(c)) == mine for c in cmd[1:]):
+                    continue
+                proc.terminate()
+                try:
+                    proc.wait(5)
+                except psutil.TimeoutExpired:
+                    proc.kill()
+            except (psutil.Error, OSError, ValueError):
                 continue
-
-            line = line.strip()
-            self._last_tor_output.append(line)
-            if len(self._last_tor_output) > 60:
-                self._last_tor_output.pop(0)
-
-            # Detect fatal config errors — no point waiting further
-            if '[err]' in line:
-                if progress_cb:
-                    progress_cb(0, f'Tor error: {line}')
-                # Drain remaining output then bail
-                self._proc.stdout.read()
-                return False
-
-            m = re.search(r'Bootstrapped (\d+)%.*?:\s*(.*)', line)
-            if m:
-                pct = int(m.group(1))
-                msg = m.group(2).strip()
-                if pct != pct_prev and progress_cb:
-                    progress_cb(pct, f'{pct}%  —  {msg}')
-                pct_prev = pct
-                if pct >= 100:
-                    return True
-
-        return False
 
     # ── internal: control port ────────────────────────────────────────────────
 
@@ -742,7 +829,7 @@ class TorVpnManager:
     def _ctrl_cmd(self, cmd: str) -> str:
         if not self._ctrl:
             return ''
-        with self._lock:
+        with self._ctrl_lock:
             try:
                 self._ctrl.sendall(f'{cmd}\r\n'.encode())
                 return _recv_ctrl(self._ctrl)
@@ -909,14 +996,12 @@ class TorVpnManager:
         return True, ''
 
     def _set_proxy_windows(self, enable: bool):
-        # Per-type proxy format: http/https through Tor's HTTP CONNECT tunnel
-        # (port 8118) and socks through Tor's SOCKS5 port (9050).
-        # This format is required — the single-format "host:port" treats port 8118
-        # as an HTTP proxy, but Tor's HTTPTunnelPort only handles CONNECT (used
-        # for HTTPS), NOT plain HTTP proxy requests, so HTTP sites would break.
-        # Chrome, Edge, Firefox, and Electron all honour the per-type format.
+        # Per-type proxy format: https through Tor's HTTP CONNECT tunnel (port 8118), and
+        # everything else — plain http:// too — through Tor's SOCKS5 port (9050): for a
+        # scheme without its own entry, Chrome, Edge, Firefox, Electron and WinINet use the
+        # socks= one. There must be no http= entry: Tor's HTTPTunnelPort only handles CONNECT,
+        # it refuses plain HTTP proxy requests, so every http:// site failed to load.
         proxy_str = (
-            f'http=127.0.0.1:{HTTP_TUNNEL};'
             f'https=127.0.0.1:{HTTP_TUNNEL};'
             f'socks=127.0.0.1:{SOCKS_PORT}'
         )
@@ -1057,6 +1142,16 @@ def _set_proxy_mac(enable: bool) -> Tuple[bool, str]:
     if not ok:
         return False, 'cancelled' if err == CANCELLED else err
     return True, ''
+
+
+def _port_in_use(port: int) -> bool:
+    """Something on this computer already listens on 127.0.0.1:port."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            return s.connect_ex(('127.0.0.1', port)) == 0
+    except OSError:
+        return False
 
 
 def _recv_ctrl(sock: socket.socket, max_bytes: int = 65536) -> str:
