@@ -577,13 +577,17 @@
 <script src="click-spark.js"></script>
 <script src="content-reveal.js"></script>
 <script src="technology-loop.js"></script>
-<script src="aurora.js"></script>
 <script src="rubber-segment.js"></script>
-<script src="text-type.js"></script>
-<script src="swipe-toast.js"></script>
 <script src="download.js"></script>
 <script src="back-to-top.js"></script>
 <script src="gradual-blur.js"></script>
+<!-- Needed only once a Download button is pressed (aurora, typed thank-you, toast), so app.js
+     loads them after the page has loaded instead of making the first visit wait for them. -->
+<template id="later-scripts">
+<script src="aurora.js"></script>
+<script src="text-type.js"></script>
+<script src="swipe-toast.js"></script>
+</template>
 </body>
 </html>
 

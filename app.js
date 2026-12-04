@@ -12,23 +12,46 @@ if (statusDate) {
     });
 }
 
-fetch('https://api.github.com/repos/SIImole-ofc1/ST-SoftwareTool/releases/latest', {
-    headers: { Accept: 'application/vnd.github.v3+json' }
-})
-    .then(response => {
-        if (!response.ok) throw new Error(`GitHub release request failed: ${response.status}`);
-        return response.json();
+/* ── After the page has loaded, when the browser is idle ─────
+   Work the first view doesn't need waits until then, so it doesn't compete with the page's own
+   files on a slow connection: the scripts in <template id="later-scripts"> (only used once a
+   Download button is pressed), and the latest-version check (the version in the page is
+   already current; GitHub is asked only in case a release came out since). */
+function whenIdleAfterLoad(task) {
+    const run = () => (window.requestIdleCallback ? requestIdleCallback(task, { timeout: 2000 }) : setTimeout(task, 200));
+    if (document.readyState === 'complete') run();
+    else window.addEventListener('load', run, { once: true });
+}
+
+whenIdleAfterLoad(() => {
+    const later = document.getElementById('later-scripts');
+    if (!later) return;
+    later.content.querySelectorAll('script[src]').forEach(template => {
+        const script = document.createElement('script');
+        script.src = template.getAttribute('src');
+        document.body.appendChild(script);
+    });
+});
+
+whenIdleAfterLoad(() => {
+    fetch('https://api.github.com/repos/SIImole-ofc1/ST-SoftwareTool/releases/latest', {
+        headers: { Accept: 'application/vnd.github.v3+json' }
     })
-    .then(release => {
-        if (!release.tag_name) return;
-        document.querySelectorAll('.gh-version').forEach(element => {
-            element.textContent = release.tag_name;
-        });
-        // Shared with download.js (e.g. to see whether the macOS files are published yet)
-        window.stLatestRelease = release;
-        window.dispatchEvent(new CustomEvent('st:release', { detail: release }));
-    })
-    .catch(error => console.error('Unable to load the latest version:', error));
+        .then(response => {
+            if (!response.ok) throw new Error(`GitHub release request failed: ${response.status}`);
+            return response.json();
+        })
+        .then(release => {
+            if (!release.tag_name) return;
+            document.querySelectorAll('.gh-version').forEach(element => {
+                element.textContent = release.tag_name;
+            });
+            // Shared with download.js (e.g. to see whether the macOS files are published yet)
+            window.stLatestRelease = release;
+            window.dispatchEvent(new CustomEvent('st:release', { detail: release }));
+        })
+        .catch(error => console.error('Unable to load the latest version:', error));
+});
 
 /* ── Active nav on scroll ────────────────── */
 const sections = document.querySelectorAll('section[id]');

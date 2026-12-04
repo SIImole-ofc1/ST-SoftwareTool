@@ -10,9 +10,14 @@
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   ! Access-Control-Allow-Origin
 
+# Scripts and the stylesheet are published as static/<name>.<hash>.<ext> (scripts/build-web.sh):
+# a changed file gets a new name, so browsers may keep them for a year without asking again.
+/static/*
+  Cache-Control: public, max-age=31536000, immutable
+
 # Pictures rarely change: keep them a day, and serve the cached copy while refreshing for a week.
-# (A changed picture should get a new file name.) Pages, scripts, styles and download/latest.json
-# keep the default (always checked), so a deploy and the app's update check are seen at once.
+# (A changed picture should get a new file name.) Pages and download/latest.json keep the
+# default (always checked), so a deploy and the app's update check are seen at once.
 /img/*
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 

@@ -233,28 +233,37 @@ void main() {
         return;
     }
 
+    // Shaders are compiled without asking for the result straight away: asking makes the page
+    // wait until the graphics driver has finished. With KHR_parallel_shader_compile the driver
+    // compiles on its own thread and ready() can be checked without waiting (see the end).
+    const parallel = gl.getExtension('KHR_parallel_shader_compile');
+
     function compile(type, source) {
         const shader = gl.createShader(type);
-        if (!shader) return null;
         gl.shaderSource(shader, source);
         gl.compileShader(shader);
-        if (gl.getShaderParameter(shader, gl.COMPILE_STATUS)) return shader;
-        gl.deleteShader(shader);
-        return null;
+        return shader;
     }
 
-    function link(fragmentSource) {
+    function beginLink(fragmentSource) {
         const vertex = compile(gl.VERTEX_SHADER, QUAD_VERTEX);
         const fragment = compile(gl.FRAGMENT_SHADER, fragmentSource);
         const program = gl.createProgram();
-        if (!vertex || !fragment || !program) return null;
         gl.attachShader(program, vertex);
         gl.attachShader(program, fragment);
         gl.bindAttribLocation(program, 0, 'aPosition');
         gl.linkProgram(program);
+        return { program, vertex, fragment };
+    }
+
+    const ready = job => !parallel || gl.getProgramParameter(job.program, parallel.COMPLETION_STATUS_KHR);
+
+    function finishLink({ program, vertex, fragment }) {
+        // A shader that didn't compile also makes the link fail.
+        const linked = gl.getProgramParameter(program, gl.LINK_STATUS);
         gl.deleteShader(vertex);
         gl.deleteShader(fragment);
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        if (!linked) {
             gl.deleteProgram(program);
             return null;
         }
@@ -268,9 +277,8 @@ void main() {
     }
 
     const floatTargets = !!gl.getExtension('EXT_color_buffer_float');
-    const fieldProgram = link(FIELD);
-    const compositeProgram = link(COMPOSITE);
-    if (!fieldProgram || !compositeProgram) return;
+    let fieldProgram = null;        // set once the shaders are ready (see the end)
+    let compositeProgram = null;
 
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -343,6 +351,7 @@ void main() {
     let last = 0;
 
     function render() {
+        if (!fieldProgram || !compositeProgram) return;
         const p = state.intro;
         const presence = p * p * p * (p * (p * 6 - 15) + 10);
         gl.bindVertexArray(vao);
@@ -463,7 +472,8 @@ void main() {
     }
 
     function wake() {
-        if (!raf && !timer && !document.hidden) raf = requestAnimationFrame(frame);
+        // Not before the shaders are ready, or the intro would play out unseen.
+        if (fieldProgram && !raf && !timer && !document.hidden) raf = requestAnimationFrame(frame);
     }
 
     function resize() {
@@ -517,5 +527,22 @@ void main() {
         timer = 0;
     });
 
-    resize();
+    // Start after the first paint, so the page shows without waiting for the graphics driver,
+    // and draw once both shaders are ready (checked every 30 ms, which never blocks). The veil
+    // fades in by itself (intro), so the short wait doesn't show.
+    requestAnimationFrame(() => setTimeout(() => {
+        const field = beginLink(FIELD);
+        const composite = beginLink(COMPOSITE);
+        const check = () => {
+            if (!ready(field) || !ready(composite)) {
+                setTimeout(check, 30);
+                return;
+            }
+            fieldProgram = finishLink(field);
+            compositeProgram = finishLink(composite);
+            if (fieldProgram && compositeProgram) resize();
+            else still();       // a driver that can't build them: the still picture instead
+        };
+        check();
+    }, 0));
 })();
