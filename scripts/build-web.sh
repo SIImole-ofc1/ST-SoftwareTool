@@ -8,7 +8,8 @@
 #      without esbuild they are published as they are), keeping each file's credit line, and
 #   2. copied to static/<name>.<hash>.<ext>, which the pages then use. _headers lets browsers
 #      keep static/ for a year: a changed file gets a new name, so a deploy is still seen at once,
-#      and a return visit downloads nothing but the page itself.
+#      and a return visit downloads nothing but the page itself, and
+#   3. the stylesheet and perf-mode.js are put inside the pages (scripts/inline-head.mjs).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -86,6 +87,15 @@ fi
 for ref in $(grep -ohE '(src|href)="/static/[^"]+"' publish/index.html publish/privacy/index.html | sed -E 's/^(src|href)="\///; s/"$//' | sort -u); do
   test -s "publish/$ref" || { echo "Missing fingerprinted file: $ref"; exit 1; }
 done
+
+# ── 3. Stylesheet and perf-mode.js inside the pages ────────────────────────────────────
+# Saves the first visit a round trip before the first paint (scripts/inline-head.mjs also
+# adds that one script's hash to the CSP). Without node the pages keep the links.
+if command -v node >/dev/null 2>&1; then
+  node scripts/inline-head.mjs
+else
+  echo "WARNING: node is not available, so the stylesheet and perf-mode.js stay separate files"
+fi
 
 echo "Publish contents:"
 find publish -type f | sort
