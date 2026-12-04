@@ -27,6 +27,10 @@ done
 for pic in $(grep -ohE '(src|href)="/?(img|assets)/[^"]+"' index.html privacy/index.html | sed -E 's/^(src|href)="\/?//; s/"$//' | sort -u); do
   test -f "publish/$pic" || { echo "Missing picture referenced by HTML: $pic"; exit 1; }
 done
+# Every picture style.css uses (e.g. the still background of lite mode) must be published
+for pic in $(grep -oE 'url\((img|assets)/[^)]+\)' style.css | sed -E 's/^url\(//; s/\)$//' | sort -u); do
+  test -f "publish/$pic" || { echo "Missing picture referenced by style.css: $pic"; exit 1; }
+done
 for logo in $(grep -oE "\['[^']+', '[a-z]+'\]" technology-loop.js | sed -E "s/.*'([a-z]+)'\]/\1/"); do
   test -f "publish/assets/technology-logos/$logo.svg" || [ "$logo" = linux -a -f publish/img/linux.png ] \
     || { echo "Missing technology logo: $logo"; exit 1; }

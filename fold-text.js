@@ -3,8 +3,11 @@
    Markup: <span class="fold-text" data-split="word" data-hinge="top" data-trigger="mount">Your text</span>
    Data attributes (same meaning as the React props): split (char|word), hinge (top|bottom|left|right),
    fold-angle, duration, stagger, stagger-from (start|center|end|edges|random), perspective,
-   crease-shading, trigger (mount|scroll), delay (seconds before starting). */
+   crease-shading, trigger (mount|scroll), delay (seconds before starting).
+   When the unfold ends, the inline 3D styles are cleared so each word stops being its own GPU layer.
+   Lite mode (perf-mode.js): the text is shown at once, without the unfold. */
 (function initFoldText() {
+    const perf = window.stPerf || { lite: false };
     const HINGES = {
         top: { axis: 'rotateX', sign: -1 },
         bottom: { axis: 'rotateX', sign: 1 },
@@ -85,17 +88,35 @@
             });
         }
 
+        // The finished look, with no inline styles left: a rotateX(0deg) piece would stay a 3D layer.
+        function settle() {
+            pieces.forEach(piece => {
+                piece.style.removeProperty('transform');
+                piece.style.removeProperty('opacity');
+                piece.style.removeProperty('--fold-crease');
+            });
+        }
+
         function play() {
             let t0 = 0;
             const frame = now => {
+                if (perf.lite) {
+                    settle();
+                    return;
+                }
                 if (!t0) t0 = now;
                 const elapsed = (now - t0) / 1000 - delay;
                 render(elapsed);
                 if (elapsed < total) requestAnimationFrame(frame);
+                else settle();
             };
             requestAnimationFrame(frame);
         }
 
+        if (perf.lite) {
+            settle();
+            return;
+        }
         render(0);
         // Wait for the privacy popup (body.privacy-locked) to close so the unfold is actually seen.
         if (document.body.classList.contains('privacy-locked')) {

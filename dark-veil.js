@@ -1,9 +1,21 @@
 /* DarkVeil — full-page WebGL2 background.
    Vanilla port of the React Bits <DarkVeil /> component (https://reactbits.dev).
-   Renders into <canvas id="site-background">. Falls back to wave-dots.js if WebGL2 is unavailable. */
+   Renders into <canvas id="site-background">.
+   In lite mode (perf-mode.js), and where WebGL2 is missing or runs on slow software graphics, the
+   canvas shows a still picture of the veil instead (img/veil-still*.webp, see style.css), so no
+   graphics work runs at all. If the page turns lite while open, the veil draws one last frame and stops. */
 (function initDarkVeil() {
     const canvas = document.getElementById('site-background');
     if (!canvas) return;
+    const perf = window.stPerf || { lite: false, forced: '', onLite() {}, goLite() {} };
+
+    function still() {
+        canvas.classList.add('is-still');
+    }
+    if (perf.lite) {
+        still();
+        return;
+    }
 
     // ── Settings (same meaning as the React props) ─────────────
     const settings = {
@@ -203,13 +215,6 @@ void main() {
     const MAX_FIELD_PIXELS = 900000;
     const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-    function fallback() {
-        // WebGL2 missing: keep the old dot-wave background instead of a blank page.
-        const script = document.createElement('script');
-        script.src = '/wave-dots.js';
-        document.body.appendChild(script);
-    }
-
     const gl = canvas.getContext('webgl2', {
         alpha: true,
         premultipliedAlpha: true,
@@ -217,9 +222,16 @@ void main() {
         depth: false,
         stencil: false,
         // a soft background: never wake a laptop's second (power-hungry) GPU for it
-        powerPreference: 'low-power'
+        powerPreference: 'low-power',
+        // No context on software graphics (no usable graphics chip): there the veil would keep
+        // the processor busy, so the device gets the lite page instead.
+        failIfMajorPerformanceCaveat: perf.forced !== 'full'
     });
-    if (!gl) { fallback(); return; }
+    if (!gl) {
+        perf.goLite('no fast WebGL2');
+        still();
+        return;
+    }
 
     function compile(type, source) {
         const shader = gl.createShader(type);
@@ -397,7 +409,7 @@ void main() {
         scrollIdle = setTimeout(() => {
             scrolling = false;
             last = 0;
-            wake();
+            if (!s.paused) wake();
         }, 200);
     }, { passive: true });
 
@@ -490,6 +502,13 @@ void main() {
         wake();
     });
     window.addEventListener('resize', resize, { passive: true });
+    // Lite mode switched on while open: finish the intro, draw that frame and stop (frame() stops
+    // by itself once nothing moves). A resize still redraws one frame.
+    perf.onLite(() => {
+        s.paused = true;
+        s.intro = false;
+        wake();
+    });
     canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
         cancelAnimationFrame(raf);

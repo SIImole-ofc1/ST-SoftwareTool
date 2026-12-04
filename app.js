@@ -116,8 +116,10 @@ const inputEl   = document.getElementById('term-typed');
 // next step waits, so the typing doesn't keep the page repainting when nobody can see it.
 let terminalVisible = true;
 let pendingStep = null;
+let terminalStill = false;          // lite mode (perf-mode.js) switched on: typing has stopped
 function later(fn, ms) {
     setTimeout(() => {
+        if (terminalStill) return;
         if (terminalVisible && !document.hidden) fn();
         else pendingStep = fn;
     }, ms);
@@ -213,14 +215,27 @@ function appendLine(text, cls) {
     outEl.scrollTop = outEl.scrollHeight;
 }
 
-// Start terminal animation after page loads. Phones and tablets (no mouse) get the first
-// session as static text instead, without the typing animation.
-if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
-    if (outEl) SESSIONS[0].forEach(entry => appendLine(entry.text, entry.cls));
+// Start terminal animation after page loads. Phones and tablets (no mouse) and lite mode
+// (perf-mode.js) get the first session as static text instead, without the typing animation.
+function showStillSession() {
+    if (!outEl || !inputEl) return;
+    outEl.innerHTML = '';
+    inputEl.textContent = '';
+    SESSIONS[0].forEach(entry => appendLine(entry.text, entry.cls));
+}
+const sitePerf = window.stPerf || { lite: false, onLite() {} };
+if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches || sitePerf.lite) {
+    showStillSession();
 } else {
     window.addEventListener('load', () => {
         if (outEl) reserveTerminalHeight();
         later(nextSession, 600);
+    });
+    // Lite mode switched on while typing: stop and show the first session as it ends.
+    sitePerf.onLite(() => {
+        terminalStill = true;
+        pendingStep = null;
+        showStillSession();
     });
 }
 

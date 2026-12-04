@@ -2,8 +2,11 @@
    Vanilla port of the React Bits <GradualBlur /> component (https://reactbits.dev, by Ansh - github.com/ansh-dhanani).
    Markup: <div class="gradual-blur" data-position="bottom" data-target="page" data-auto-hide="true"></div>
    Data attributes (same meaning as the React props): position, target, height, width, strength, layers, curve,
-   exponential, opacity, saturation, tint, auto-hide, duration, easing, z-index. */
+   exponential, opacity, saturation, tint, auto-hide, duration, easing, z-index.
+   Lite mode (perf-mode.js): only the tint is drawn. Backdrop blur re-blurs everything behind it
+   on every frame that changes, which weak graphics chips can't keep up with while scrolling. */
 (function initGradualBlur() {
+    const perf = window.stPerf || { lite: false, onLite() {} };
     const CURVES = {
         linear: t => t,
         bezier: t => t * t * (3 - 2 * t),
@@ -37,7 +40,8 @@
         };
 
         // Each layer blurs a slice of the ramp; radii combine so the total blur follows the curve.
-        for (let i = 0; i < count; i++) {
+        const blurs = [];
+        for (let i = 0; i < (perf.lite ? 0 : count); i++) {
             const from = level(i / count);
             const to = level((i + 1) / count);
             const radius = Math.sqrt(Math.max(to * to - from * from, 0));
@@ -59,7 +63,10 @@
                 transition: `backdrop-filter ${fade}, -webkit-backdrop-filter ${fade}`
             });
             root.appendChild(layer);
+            blurs.push(layer);
         }
+        // Lite mode switched on while open: drop the blur, keep the tint.
+        perf.onLite(() => blurs.splice(0).forEach(layer => layer.remove()));
 
         if (tint !== 'transparent') {
             const stops = Array.from({ length: 9 }, (_, k) => {

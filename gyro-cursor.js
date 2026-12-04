@@ -2,9 +2,13 @@
    Original implementation for this site (inspired by the idea of React Bits Pro's "Gyroscope Cursor").
    The arrow's tip is the click point, so it rotates around the tip. When the pointer rests,
    the arrow eases back to the classic up-left pointer angle.
-   Only active on devices with a precise hovering pointer (mouse/trackpad). */
+   Only active on devices with a precise hovering pointer (mouse/trackpad).
+   Lite mode (perf-mode.js): the system cursor stays, since a drawn cursor trails behind the
+   pointer when the device is slow. If the page turns lite while open, the system cursor comes back. */
 (function initGyroCursor() {
     if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    const perf = window.stPerf || { lite: false, onLite() {} };
+    if (perf.lite) return;
 
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const REST_ANGLE = -135;          // degrees; the arrow points right at 0, so -135 is the usual up-left pointer
@@ -65,8 +69,16 @@
         if (!raf) raf = requestAnimationFrame(frame);
     }
 
+    let off = false;
+    perf.onLite(() => {
+        off = true;
+        cancelAnimationFrame(raf);
+        root.remove();
+        document.documentElement.classList.remove('gyro-cursor-enabled');
+    });
+
     window.addEventListener('pointermove', event => {
-        if (event.pointerType && event.pointerType !== 'mouse') return;
+        if (off || (event.pointerType && event.pointerType !== 'mouse')) return;
         const now = event.timeStamp / 1000;
         const dt = pointer.t ? Math.max(0.001, now - pointer.t) : 0;
         if (dt > 0 && dt < 0.2) {

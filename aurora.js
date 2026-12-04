@@ -12,9 +12,16 @@
  *
  * Wired up at the bottom: the Download section gets an aurora that fades in when any
  * Download button (a[href="#download"]) is pressed.
+ *
+ * Runs at most 30 frames a second at 1 canvas pixel per CSS pixel (it is a soft glow, so neither
+ * shows). Lite mode (perf-mode.js): never shown; if the page turns lite while it runs, it fades
+ * out and its WebGL context is released.
  */
 (function () {
     'use strict';
+
+    const perf = window.stPerf || { lite: false, onLite() {}, watch() {} };
+    const FRAME_MS = 1000 / 30;
 
     const MAX_STOPS = 5;
     const MAX_LAYERS = 3;
@@ -297,12 +304,14 @@ void main() {
 
         /** Fade in and unfurl. The first call creates the WebGL context. */
         show() {
+            if (perf.lite) return false;
             if (!this.started && !this._start()) return false;
             this.shown = true;
             this.state.reveal = this.s.intro && !this.reduce ? 0 : 1;   // replay the unfurl
             this.lastTime = 0;
             this.container.classList.add('is-visible');
             this._wake();
+            perf.watch(3000);           // check the device copes with the extra effect
             return true;
         }
 
@@ -313,7 +322,8 @@ void main() {
 
         _start() {
             const gl = this.canvas.getContext('webgl2', {
-                alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false
+                alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false,
+                powerPreference: 'low-power', failIfMajorPerformanceCaveat: perf.forced !== 'full'
             });
             if (!gl) return false;
             const program = link(gl);
@@ -352,6 +362,7 @@ void main() {
             const pointer = { x: 0, y: 0, inside: false };
             const state = this.state = { clock: 0, px: 0, py: 0.5, reach: 0, reveal: 1 };
             let raf = 0;
+            let timer = 0;
             let visible = true;
             this.lastTime = 0;
 
@@ -405,17 +416,22 @@ void main() {
                 if (!s.intro || this.reduce) state.reveal = 1;
                 else if (state.reveal < 1) state.reveal = Math.min(1, state.reveal + dt / INTRO_SECONDS);
                 render();
-                raf = requestAnimationFrame(frame);
+                // 30fps on the same shared clock as dark-veil.js: sleep until the next tick, then
+                // request one frame, so no frames are requested in between.
+                timer = setTimeout(() => {
+                    timer = 0;
+                    raf = requestAnimationFrame(frame);
+                }, FRAME_MS - (performance.now() % FRAME_MS));
             };
 
             const wake = this._wake = () => {
-                if (!raf && visible && !document.hidden && this.shown) raf = requestAnimationFrame(frame);
+                if (!raf && !timer && visible && !document.hidden && this.shown) raf = requestAnimationFrame(frame);
             };
 
             const resize = () => {
                 const width = Math.max(1, container.clientWidth);
                 const height = Math.max(1, container.clientHeight);
-                const ratio = Math.min(this.s.dpr || window.devicePixelRatio || 1, 2);
+                const ratio = Math.min(this.s.dpr || 1, 2);
                 view.width = width;
                 view.height = height;
                 canvas.width = Math.max(1, Math.round(width * ratio));
@@ -462,6 +478,7 @@ void main() {
 
             this.destroy = () => {
                 cancelAnimationFrame(raf);
+                clearTimeout(timer);
                 resizeObserver.disconnect();
                 intersection.disconnect();
                 window.removeEventListener('pointermove', onPointerMove);
@@ -489,7 +506,7 @@ void main() {
     // ── Download section: aurora fades in when a Download button is pressed ──────
     function initDownloadAurora() {
         const section = document.getElementById('download');
-        if (!section) return;
+        if (!section || perf.lite) return;
         const layer = document.createElement('div');
         layer.className = 'download-aurora';
         section.prepend(layer);
@@ -510,6 +527,11 @@ void main() {
         document.addEventListener('click', event => {
             const link = event.target.closest?.('a[href="#download"]');
             if (link) reveal();
+        });
+        perf.onLite(() => {
+            aurora.hide();
+            section.classList.remove('has-aurora');
+            setTimeout(() => aurora.destroy(), 1500);   // after the fade-out
         });
         if (location.hash === '#download') reveal();
         window.addEventListener('hashchange', () => {

@@ -6,8 +6,10 @@
        <span class="gradient-text__inner"><span class="gradient-text__content">Text</span></span>
      </span>
    Optional data attributes: data-angle (deg, default 90), data-scale (1–6, default 3), data-yoyo ("false" to loop).
-   A glow layer is added automatically when data-glow > 0. */
+   A glow layer is added automatically when data-glow > 0.
+   Lite mode (perf-mode.js): the gradient is painted once and stays still. */
 (function initGradientText() {
+    const perf = window.stPerf || { lite: false, onLite() {} };
     const VARIANTS = ['linear', 'flow', 'conic'];
     const TAU = Math.PI * 2;
     const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -81,6 +83,11 @@
             root.style.setProperty('--gt-gradient', image);
         }
 
+        if (perf.lite) {
+            paint();
+            return;
+        }
+
         // 30fps on the same shared clock as dark-veil.js: sleep on a timer until the next tick,
         // then request one frame, so no frames are requested in between and both scripts draw together.
         const frameMs = 1000 / 30;
@@ -109,11 +116,11 @@
             time += Math.min(0.05, Math.max(0, (now - last) / 1000));
             last = now;
             paint();
-            if (visible && !document.hidden) nextTick();
+            if (visible && !document.hidden && !perf.lite) nextTick();
         }
 
         function wake() {
-            if (raf || timer || reduce || !visible || document.hidden) return;
+            if (raf || timer || reduce || perf.lite || !visible || document.hidden) return;
             last = performance.now();
             raf = requestAnimationFrame(tick);
         }
@@ -123,6 +130,13 @@
             wake();
         }).observe(root);
         document.addEventListener('visibilitychange', wake);
+        // Lite mode switched on while open: keep the current frame and stop.
+        perf.onLite(() => {
+            clearTimeout(timer);
+            cancelAnimationFrame(raf);
+            timer = 0;
+            raf = 0;
+        });
         paint();
         wake();
     }

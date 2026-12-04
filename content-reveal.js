@@ -1,7 +1,9 @@
-/* Scroll-triggered content entrance, with no external animation dependency */
+/* Scroll-triggered content entrance, with no external animation dependency.
+   Lite mode (perf-mode.js): everything is shown at once, with no entrance. */
 (function initContentReveal() {
+    const perf = window.stPerf || { lite: false, onLite() {} };
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduceMotion || !('IntersectionObserver' in window)) return;
+    if (reduceMotion || perf.lite || !('IntersectionObserver' in window)) return;
 
     const selectors = [
         '#hero .hero-terminal-wrap',
@@ -52,4 +54,12 @@
         }));
     });
     mutations.observe(document.body, { childList: true, subtree: true });
+
+    // Lite mode switched on while open: show whatever is still hidden, without the entrance
+    // (style.css turns the transition off under html.lite).
+    perf.onLite(() => {
+        mutations.disconnect();
+        observer.disconnect();
+        document.querySelectorAll('.content-reveal-ready').forEach(element => element.classList.add('content-revealed'));
+    });
 })();

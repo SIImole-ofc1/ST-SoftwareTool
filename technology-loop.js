@@ -53,4 +53,11 @@
     }
 
     track.append(createList(), createList(true));
+
+    // Pause the strip while it is off screen, so it doesn't keep the page drawing frames.
+    if ('IntersectionObserver' in window) {
+        new IntersectionObserver(entries => {
+            track.classList.toggle('is-paused', !entries.some(entry => entry.isIntersecting));
+        }).observe(track.parentElement || track);
+    }
 })();
